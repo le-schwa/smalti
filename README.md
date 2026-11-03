@@ -1,6 +1,6 @@
 # smalti
 
-Marked Gibbs point processes with learned pairwise interactions, for spatial data with many point types.
+Spatial Marked point processes with Associations, Latent Trends and Interactions
 
 Status: early development.
 
