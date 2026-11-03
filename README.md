@@ -1,6 +1,6 @@
 # smalti
 
-Spatial Marked point processes with Associations, Latent Trends and Interactions
+Spatial Marked point processes with Analysis, Latent Trends and Interactions
 
 Status: early development.
 

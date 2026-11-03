@@ -1,7 +1,7 @@
 [project]
 name = "smalti"
 version = "0.1.0"
-description = "Spatial Marked point processes with Associations, Latent Trends and Interactions"
+description = "Spatial Marked point processes with Analysis, Latent Trends and Interactions"
 readme = "README.md"
 authors = [
     { name = "Leander Schwarzmeier", email = "leander-schwarzmeier@web.de" }
