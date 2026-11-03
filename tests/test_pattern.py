@@ -113,6 +113,7 @@ def test_add_disjoint_blocks():
 
 
 # 7
+@pytest.mark.filterwarnings("ignore:both patterns use only the default block")
 def test_add_shared_block():
     a = make(grid(2), ["c", "a"])
     b = make(grid(2), ["b", "d"])
@@ -121,6 +122,7 @@ def test_add_shared_block():
     np.testing.assert_array_equal(ab.mark, [2, 0, 1, 3])
 
 
+@pytest.mark.filterwarnings("ignore:both patterns use only the default block")
 def test_add_optional_columns():
     a = make(grid(2), ["a", "b"], weight=[1, 2])
     b = make(grid(2), ["a", "b"], weight=[3, 4])
@@ -246,3 +248,32 @@ def test_top_level_import():
     import smalti
 
     assert smalti.PointPattern is PointPattern
+
+
+def test_default_block_parameter(df):
+    pp = PointPattern.from_dataframe(df, "x", "y", "cell", default_block="host")
+    assert pp.blocks == ("host",)
+    assert make(grid(2), ["a", "b"], default_block="host").blocks == ("host",)
+    assert make(grid(2), ["a", "b"]).blocks == ("points",)
+    assert PointPattern.from_dataframe(df, "x", "y", "cell").blocks == ("points",)
+
+
+def test_default_block_invalid(df):
+    with pytest.raises(ValueError, match="not both"):
+        PointPattern.from_dataframe(df, "x", "y", "cell", block="kind", default_block="host")
+    with pytest.raises(ValueError, match="not both"):
+        make(grid(2), ["a", "b"], ["A", "A"], default_block="host")
+    with pytest.raises(ValueError, match="non-empty"):
+        make(grid(2), ["a", "b"], default_block="")
+
+
+def test_add_default_blocks_warns():
+    a = make(grid(2), ["a", "b"])
+    b = make(grid(2), ["a", "c"])
+    with pytest.warns(UserWarning, match="default_block"):
+        ab = a + b
+    assert ab.n == 4
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        make(grid(2), ["a", "b"], default_block="host") + make(grid(1), ["a"], default_block="mic")
+        make(grid(2), ["a", "b"], default_block="host") + b

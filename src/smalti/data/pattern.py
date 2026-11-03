@@ -116,6 +116,8 @@ class PointPattern:
         point_id: np.ndarray | None = None,
         name: str | None = None,
         vocab: Sequence[tuple[str, str]] | None = None,
+        *,
+        default_block: str | None = None,
     ) -> PointPattern:
         """Build a pattern from coordinates and string labels.
 
@@ -126,7 +128,8 @@ class PointPattern:
         marks : array of str
             (n,) mark name of each point.
         blocks : array of str, optional
-            (n,) block name of each point; defaults to ``"points"`` for all.
+            (n,) block name of each point; if omitted, all points get
+            ``default_block``.
         weight : np.ndarray, optional
             (n,) non-negative multiplicity of each point.
         point_id : np.ndarray, optional
@@ -136,6 +139,10 @@ class PointPattern:
         vocab : sequence of (str, str), optional
             Vocabulary to use exactly. By default, blocks are ordered by first
             appearance and marks sorted alphabetically within each block.
+        default_block : str, optional
+            Block of every point when ``blocks`` is omitted; ``"points"`` by
+            default. Give different modalities different blocks, so that they
+            stay apart when patterns are combined with ``+``.
 
         Returns
         -------
@@ -144,16 +151,30 @@ class PointPattern:
         Raises
         ------
         ValueError
-            If labels are missing, an input type is not in ``vocab``, or an
-            invariant of `PointPattern` is violated.
+            If labels are missing, an input type is not in ``vocab``, both
+            ``blocks`` and ``default_block`` are given, ``default_block`` is
+            not a non-empty string, or an invariant of `PointPattern` is
+            violated.
 
         Warns
         -----
         UserWarning
             If coordinates look like they are not in micrometres, or if points
             of one block share exact coordinates.
+
+        Examples
+        --------
+        Two modalities measured without a block label:
+
+        >>> host = PointPattern.from_arrays(host_xy, host_types, default_block="host")
+        >>> microbe = PointPattern.from_arrays(mic_xy, mic_taxa, default_block="microbe")
+        >>> both = host + microbe
+        >>> both.blocks
+        ('host', 'microbe')
         """
-        pattern = cls._encode(xy, marks, blocks, weight, point_id, name, vocab)
+        pattern = cls._encode(
+            xy, marks, blocks, weight, point_id, name, vocab, default_block=default_block
+        )
         _warn_quality(pattern, stacklevel=3)
         return pattern
 
@@ -169,6 +190,8 @@ class PointPattern:
         point_id: str | None = None,
         name: str | None = None,
         vocab: Sequence[tuple[str, str]] | None = None,
+        *,
+        default_block: str | None = None,
     ) -> PointPattern:
         """Build a pattern from the columns of a data frame.
 
@@ -181,7 +204,8 @@ class PointPattern:
         mark : str
             Column holding the mark name of each point.
         block : str, optional
-            Column holding the block name; defaults to ``"points"`` for all.
+            Column holding the block name; if omitted, all points get
+            ``default_block``.
         weight : str, optional
             Column holding the non-negative multiplicity of each point.
         point_id : str, optional
@@ -190,6 +214,8 @@ class PointPattern:
             Section name.
         vocab : sequence of (str, str), optional
             Vocabulary to use exactly; see `from_arrays`.
+        default_block : str, optional
+            Block of every point when ``block`` is omitted; see `from_arrays`.
 
         Returns
         -------
@@ -204,6 +230,20 @@ class PointPattern:
         -----
         UserWarning
             See `from_arrays`.
+
+        Examples
+        --------
+        Two tables without a block column, one per modality:
+
+        >>> host = PointPattern.from_dataframe(
+        ...     host_df, "x", "y", "cell_type", default_block="host"
+        ... )
+        >>> microbe = PointPattern.from_dataframe(
+        ...     microbe_df, "x", "y", "taxon", default_block="microbe"
+        ... )
+        >>> both = host + microbe
+        >>> both.blocks
+        ('host', 'microbe')
         """
         pattern = cls._encode(
             df[[x, y]].to_numpy(),
@@ -213,6 +253,7 @@ class PointPattern:
             None if point_id is None else df[point_id].to_numpy(),
             name,
             vocab,
+            default_block=default_block,
         )
         _warn_quality(pattern, stacklevel=3)
         return pattern
@@ -227,11 +268,19 @@ class PointPattern:
         point_id: np.ndarray | None,
         name: str | None,
         vocab: Sequence[tuple[str, str]] | None,
+        *,
+        default_block: str | None = None,
     ) -> PointPattern:
         """Encode string labels as type indices, without quality warnings."""
         marks = _as_labels(marks, "marks")
+        if default_block is not None:
+            if blocks is not None:
+                raise ValueError("pass either a block column/array or default_block, not both")
+            if not isinstance(default_block, str) or not default_block:
+                raise ValueError(f"default_block must be a non-empty string, got {default_block!r}")
         if blocks is None:
-            blocks = np.full(len(marks), DEFAULT_BLOCK, dtype=object)
+            fill = DEFAULT_BLOCK if default_block is None else default_block
+            blocks = np.full(len(marks), fill, dtype=object)
         else:
             blocks = _as_labels(blocks, "blocks")
             if blocks.shape != marks.shape:
@@ -373,9 +422,24 @@ class PointPattern:
         ------
         ValueError
             If only one operand has ``weight`` or ``point_id``.
+
+        Warns
+        -----
+        UserWarning
+            If both operands use only the default block ``"points"``, which
+            usually means ``default_block`` was forgotten for one modality.
         """
         if not isinstance(other, PointPattern):
             return NotImplemented
+        if self.blocks == (DEFAULT_BLOCK,) and other.blocks == (DEFAULT_BLOCK,):
+            warnings.warn(
+                f"both patterns use only the default block {DEFAULT_BLOCK!r}, so they will be "
+                "treated as one modality (same support, same hard core); if they are "
+                "different modalities, pass default_block=... or a block column when "
+                "creating them",
+                UserWarning,
+                stacklevel=2,
+            )
         for attr in ("weight", "point_id"):
             if (getattr(self, attr) is None) != (getattr(other, attr) is None):
                 raise ValueError(f"cannot add patterns where only one has {attr}")
