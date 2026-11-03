@@ -277,3 +277,75 @@ def test_add_default_blocks_warns():
         warnings.simplefilter("error")
         make(grid(2), ["a", "b"], default_block="host") + make(grid(1), ["a"], default_block="mic")
         make(grid(2), ["a", "b"], default_block="host") + b
+
+
+# 15
+def test_unit_check_bounding_box():
+    rng = np.random.default_rng(0)
+    um = rng.uniform(0, 1000, size=(40_000, 2))  # spacing ~5 µm
+    with pytest.warns(UserWarning, match=r"spacing ≈ 0\.005.*micrometres"):
+        PointPattern.from_arrays(um / 1000, ["a"] * len(um))  # the same points in mm
+    degenerate = [
+        [[3.0, 4.0]],  # one point
+        [[3.0, 4.0], [3.0, 4.0]],  # two identical points (duplicates warn separately)
+        np.column_stack([np.arange(100) * 1e-3, np.zeros(100)]),  # collinear
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        PointPattern.from_arrays(um, ["a"] * len(um))
+        for xy in degenerate:
+            PointPattern.from_arrays(np.asarray(xy), ["a"] * len(xy), ["A"] * (len(xy) - 1) + ["B"])
+
+
+# 16
+def test_categorical_labels_match_strings(df):
+    cat = df.astype({"cell": "category", "kind": "category"})
+    a = PointPattern.from_dataframe(df, "x", "y", "cell", block="kind")
+    b = PointPattern.from_dataframe(cat, "x", "y", "cell", block="kind")
+    assert a.vocab == b.vocab
+    np.testing.assert_array_equal(a.mark, b.mark)
+    c = make(df[["x", "y"]], pd.Categorical(df["cell"]), pd.Categorical(df["kind"]))
+    assert c.vocab == a.vocab
+    np.testing.assert_array_equal(c.mark, a.mark)
+
+
+def test_unused_categories_add_no_types():
+    marks = pd.Categorical(["b", "a", "b"], categories=["unused", "b", "a"])
+    blocks = pd.Categorical(["Y", "Y", "Y"], categories=["X", "Y"])
+    pp = make(grid(3), marks, blocks)
+    assert pp.vocab == (("Y", "a"), ("Y", "b"))
+    np.testing.assert_array_equal(pp.mark, [1, 0, 1])
+
+
+def test_labels_with_equal_str_are_merged():
+    pp = make(grid(4), np.array([1, "1", 2, "a"], dtype=object), np.array([0, "0", 0, 0], object))
+    assert pp.vocab == (("0", "1"), ("0", "2"), ("0", "a"))
+    np.testing.assert_array_equal(pp.mark, [0, 0, 1, 2])
+
+
+def test_missing_labels_raise():
+    with pytest.raises(ValueError, match="marks contains missing values"):
+        make(grid(2), np.array(["a", None], dtype=object))
+    with pytest.raises(ValueError, match="marks contains missing values"):
+        make(grid(2), pd.Categorical(["a", None]))
+    with pytest.raises(ValueError, match="blocks contains missing values"):
+        make(grid(2), ["a", "b"], pd.Series(["A", np.nan]))
+    with pytest.raises(ValueError, match="blocks must have shape"):
+        make(grid(2), ["a", "b"], ["A"])
+    with pytest.raises(ValueError, match="must be 1-D"):
+        make(grid(2), [["a", "b"]])
+
+
+def test_explicit_vocab_unknown_type_categorical():
+    vocab = (("p", "a"), ("p", "b"))
+    marks = pd.Categorical(["a", "c", "d", "c"], categories=["a", "b", "c", "d", "e"])
+    with pytest.raises(
+        ValueError, match=r"2 input types are not in vocab: \('p', 'c'\), \('p', 'd'\)"
+    ):
+        make(grid(4), marks, ["p"] * 4, vocab=vocab)
+    pp = make(grid(2), pd.Categorical(["b", "a"]), default_block="p", vocab=vocab)
+    np.testing.assert_array_equal(pp.mark, [1, 0])
+    assert make(grid(2), pd.Categorical(["b", "a"]), default_block="host").vocab == (
+        ("host", "a"),
+        ("host", "b"),
+    )

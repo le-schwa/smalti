@@ -16,6 +16,8 @@ Vocab = tuple[tuple[str, str], ...]
 
 DEFAULT_BLOCK = "points"
 
+_MAX_LOOKUP = 1 << 24  # largest dense (block, mark) lookup table in `_encode`
+
 
 @dataclass(frozen=True, eq=False)
 class PointPattern:
@@ -110,8 +112,8 @@ class PointPattern:
     def from_arrays(
         cls,
         xy: np.ndarray,
-        marks: Sequence[str] | np.ndarray,
-        blocks: Sequence[str] | np.ndarray | None = None,
+        marks: Sequence[str] | np.ndarray | pd.Categorical,
+        blocks: Sequence[str] | np.ndarray | pd.Categorical | None = None,
         weight: np.ndarray | None = None,
         point_id: np.ndarray | None = None,
         name: str | None = None,
@@ -125,9 +127,9 @@ class PointPattern:
         ----------
         xy : np.ndarray
             (n, 2) coordinates in micrometres.
-        marks : array of str
-            (n,) mark name of each point.
-        blocks : array of str, optional
+        marks : array of str or pd.Categorical
+            (n,) mark name of each point. Labels are converted with `str`.
+        blocks : array of str or pd.Categorical, optional
             (n,) block name of each point; if omitted, all points get
             ``default_block``.
         weight : np.ndarray, optional
@@ -138,7 +140,9 @@ class PointPattern:
             Section name.
         vocab : sequence of (str, str), optional
             Vocabulary to use exactly. By default, blocks are ordered by first
-            appearance and marks sorted alphabetically within each block.
+            appearance and marks sorted alphabetically within each block;
+            only types that occur are included (unused categories of a
+            categorical are ignored).
         default_block : str, optional
             Block of every point when ``blocks`` is omitted; ``"points"`` by
             default. Give different modalities different blocks, so that they
@@ -202,7 +206,8 @@ class PointPattern:
         x, y : str
             Columns holding the coordinates in micrometres.
         mark : str
-            Column holding the mark name of each point.
+            Column holding the mark name of each point; categorical columns
+            are encoded through their codes, which is faster.
         block : str, optional
             Column holding the block name; if omitted, all points get
             ``default_block``.
@@ -247,8 +252,8 @@ class PointPattern:
         """
         pattern = cls._encode(
             df[[x, y]].to_numpy(),
-            df[mark].to_numpy(),
-            None if block is None else df[block].to_numpy(),
+            df[mark],
+            None if block is None else df[block],
             None if weight is None else df[weight].to_numpy(),
             None if point_id is None else df[point_id].to_numpy(),
             name,
@@ -262,8 +267,8 @@ class PointPattern:
     def _encode(
         cls,
         xy: np.ndarray,
-        marks: Sequence[str] | np.ndarray,
-        blocks: Sequence[str] | np.ndarray | None,
+        marks: Sequence[str] | np.ndarray | pd.Series | pd.Categorical,
+        blocks: Sequence[str] | np.ndarray | pd.Series | pd.Categorical | None,
         weight: np.ndarray | None,
         point_id: np.ndarray | None,
         name: str | None,
@@ -272,7 +277,7 @@ class PointPattern:
         default_block: str | None = None,
     ) -> PointPattern:
         """Encode string labels as type indices, without quality warnings."""
-        marks = _as_labels(marks, "marks")
+        m_code, m_uniques, shape = _as_labels(marks, "marks")
         if default_block is not None:
             if blocks is not None:
                 raise ValueError("pass either a block column/array or default_block, not both")
@@ -280,22 +285,38 @@ class PointPattern:
                 raise ValueError(f"default_block must be a non-empty string, got {default_block!r}")
         if blocks is None:
             fill = DEFAULT_BLOCK if default_block is None else default_block
-            blocks = np.full(len(marks), fill, dtype=object)
+            b_code, b_uniques = None, np.array([fill], dtype=object)
         else:
-            blocks = _as_labels(blocks, "blocks")
-            if blocks.shape != marks.shape:
-                raise ValueError(f"blocks must have shape {marks.shape}, got {blocks.shape}")
+            b_code, b_uniques, b_shape = _as_labels(blocks, "blocks")
+            if b_shape != shape:
+                raise ValueError(f"blocks must have shape {shape}, got {b_shape}")
+
+        # One int64 code per (block, mark) pair; only the few distinct pairs
+        # are ever looked up as strings.
+        n_m = len(m_uniques)
+        pair = m_code if b_code is None else b_code * n_m + m_code
+        occurring = np.unique(pair)
+        occ_b, occ_m = np.divmod(occurring, max(n_m, 1))
+        occ_types = [(b_uniques[b], m_uniques[m]) for b, m in zip(occ_b, occ_m)]
 
         if vocab is None:
-            vocab = _default_vocab(blocks, marks)
+            vocab = _default_vocab(occ_b, occ_types)
         else:
             vocab = _normalise_vocab(vocab)
             _check_vocab(vocab)
 
-        code = _type_index(vocab).get_indexer(pd.MultiIndex.from_arrays([blocks, marks]))
-        if (code < 0).any():
-            missing = sorted(set(zip(blocks[code < 0], marks[code < 0])))
+        index = {t: i for i, t in enumerate(vocab)}
+        occ_code = np.array([index.get(t, -1) for t in occ_types], dtype=np.int64)
+        if (occ_code < 0).any():
+            missing = sorted(t for t, c in zip(occ_types, occ_code) if c < 0)
             raise ValueError(f"{len(missing)} input types are not in vocab: {_preview(missing)}")
+        n_pairs = len(b_uniques) * n_m
+        if n_pairs <= max(len(pair), _MAX_LOOKUP):
+            lookup = np.full(n_pairs, -1, dtype=np.int64)
+            lookup[occurring] = occ_code
+            code = lookup[pair]
+        else:  # too many label combinations for a dense table
+            code = occ_code[np.searchsorted(occurring, pair)]
         return cls(xy, code, vocab, weight, point_id, name)
 
     # ------------------------------------------------------------------
@@ -630,11 +651,15 @@ def _check_vocab(vocab: Vocab) -> None:
             prev = b
 
 
-def _default_vocab(blocks: np.ndarray, marks: np.ndarray) -> Vocab:
-    """Blocks by first appearance, marks sorted within each block."""
-    pairs = pd.DataFrame({"block": blocks, "mark": marks}).drop_duplicates()
+def _default_vocab(block_code: np.ndarray, types: list[tuple[str, str]]) -> Vocab:
+    """Blocks by first appearance, marks sorted within each block.
+
+    ``types`` are the distinct ``(block, mark)`` pairs that occur and
+    ``block_code`` their block codes, numbered by first appearance.
+    """
     by_block: dict[str, set[str]] = {}
-    for b, m in zip(pairs["block"], pairs["mark"]):
+    for i in np.argsort(block_code, kind="stable"):
+        b, m = types[i]
         by_block.setdefault(b, set()).add(m)
     return tuple((b, m) for b, ms in by_block.items() for m in sorted(ms))
 
@@ -652,14 +677,40 @@ def _type_index(vocab: Vocab) -> pd.MultiIndex:
     return pd.MultiIndex.from_tuples(vocab, names=["block", "mark"])
 
 
-def _as_labels(values: Sequence[str] | np.ndarray, what: str) -> np.ndarray:
-    """Labels as a 1-D object array of str; missing values raise."""
-    values = np.asarray(values, dtype=object)
-    if values.ndim != 1:
-        raise ValueError(f"{what} must be 1-D, got shape {values.shape}")
-    if pd.isna(values).any():
-        raise ValueError(f"{what} contains missing values")
-    return np.array([str(v) for v in values], dtype=object)
+def _as_labels(
+    values: Sequence[str] | np.ndarray | pd.Series | pd.Categorical, what: str
+) -> tuple[np.ndarray, np.ndarray, tuple[int, ...]]:
+    """Labels as int codes and their distinct `str` values; missing values raise.
+
+    Returns ``(codes, uniques, shape)``: ``uniques[codes]`` are the labels as
+    `str`, ``uniques`` holds only labels that occur, numbered by first
+    appearance, and ``shape`` is the shape of the input. Labels that differ
+    but have the same `str` (e.g. ``1`` and ``"1"``) are merged.
+    """
+    if isinstance(values, (pd.Series, pd.Index)) and isinstance(values.dtype, pd.CategoricalDtype):
+        values = values.array
+    if isinstance(values, pd.Categorical):
+        codes = np.asarray(values.codes)
+        if (codes < 0).any():
+            raise ValueError(f"{what} contains missing values")
+        # Renumber by first appearance; unused categories drop out.
+        codes, used = pd.factorize(codes)
+        uniques = np.asarray(values.categories, dtype=object)[used]
+    else:
+        if not isinstance(values, (pd.Series, pd.Index, pd.api.extensions.ExtensionArray)):
+            values = np.asarray(values)
+            if values.ndim != 1:
+                raise ValueError(f"{what} must be 1-D, got shape {values.shape}")
+        codes, uniques = pd.factorize(values, use_na_sentinel=True)
+        if (codes < 0).any():
+            raise ValueError(f"{what} contains missing values")
+        uniques = np.asarray(uniques, dtype=object)
+    names = np.array([str(u) for u in uniques], dtype=object)
+    remap, merged = pd.factorize(names)
+    if len(merged) < len(names):
+        codes = remap[codes]
+        names = np.asarray(merged, dtype=object)
+    return codes.astype(np.int64, copy=False), names, (len(codes),)
 
 
 def _preview(items: Sequence[object], k: int = 5) -> str:
@@ -676,11 +727,11 @@ def _plural(k: int, word: str) -> str:
 
 
 def _warn_quality(pattern: PointPattern, stacklevel: int) -> None:
-    median = _check_units(pattern.xy)
-    if median is not None:
+    spacing = _check_units(pattern.xy)
+    if spacing is not None:
         warnings.warn(
-            f"coordinates may not be in micrometres "
-            f"(median nearest-neighbour distance {median:.3g})",
+            f"typical point spacing ≈ {spacing:.3g} (from the bounding box); "
+            "coordinates may not be in micrometres",
             UserWarning,
             stacklevel=stacklevel,
         )
@@ -694,17 +745,26 @@ def _warn_quality(pattern: PointPattern, stacklevel: int) -> None:
 
 
 def _check_units(xy: np.ndarray, lo: float = 0.1, hi: float = 1000.0) -> float | None:
-    """Median nearest-neighbour distance if outside ``[lo, hi]``, else None.
+    """Typical point spacing if outside ``[lo, hi]``, else None.
 
-    Duplicate coordinates are collapsed first, so they do not drag the median
-    to zero; they are reported by `_count_duplicates` instead.
+    The spacing is ``sqrt(bbox area / n)`` over the finite coordinates, an
+    O(n) estimate. It is a coarse check for unit errors (a factor of ~1000,
+    e.g. mm instead of µm): it overestimates the spacing when much of the box
+    is empty, by about ``1 / sqrt(occupied fraction)``, which does not matter
+    at that scale. Returns None for fewer than two points or a box of zero
+    area (e.g. collinear points).
     """
-    xy = np.unique(xy, axis=0)
+    finite = np.isfinite(xy).all(axis=1)
+    if not finite.all():
+        xy = xy[finite]
     if len(xy) < 2:
         return None
-    dist, _ = cKDTree(xy).query(xy, k=2)
-    median = float(np.median(dist[:, 1]))
-    return median if median < lo or median > hi else None
+    width, height = xy.max(axis=0) - xy.min(axis=0)
+    area = float(width * height)
+    if not area > 0:
+        return None
+    spacing = float(np.sqrt(area / len(xy)))
+    return spacing if spacing < lo or spacing > hi else None
 
 
 def _count_duplicates(xy: np.ndarray, point_block: np.ndarray) -> int:
