@@ -3,8 +3,10 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from smalti._xy import xy_codes
 from smalti.data.pattern import PointPattern
 from smalti.pp.split import Split, thin
 
@@ -189,3 +191,56 @@ def test_import():
 
     assert pp.thin is thin
     assert pp.Split is Split
+
+
+# ----------------------------------------------------------------------
+# Grouping by location
+
+
+def test_xy_codes():
+    xy = np.array([[0.0, 0.0], [5.0, 1.0], [0.0, 0.0], [5.0, 1.0], [0.0, 1.0]])
+    np.testing.assert_array_equal(xy_codes(xy), [0, 1, 0, 1, 2])
+    close = np.array([[10.0, 10.0], [10.0002, 10.0001], [10.002, 10.0]])
+    codes = xy_codes(close, resolution=1e-3)
+    assert codes[0] == codes[1] != codes[2]
+    assert xy_codes(np.zeros((0, 2))).shape == (0,)
+    for bad in (np.nan, np.inf):
+        with pytest.raises(ValueError, match="non-finite"):
+            xy_codes(np.array([[0.0, 0.0], [bad, 1.0]]))
+    with pytest.raises(ValueError, match="resolution"):
+        xy_codes(xy, resolution=0.0)
+
+
+def test_xy_codes_overflow_fallback():
+    rng = np.random.default_rng(0)
+    xy = rng.uniform(0, 10_000, size=(500, 2))
+    xy = np.concatenate([xy, xy[:100]])  # 100 exact duplicates
+    expected, _ = pd.factorize(pd.MultiIndex.from_arrays([xy[:, 0], xy[:, 1]]))
+    # (1e4 / 1e-9)^2 = 1e26 grid cells do not fit in an int64 key.
+    np.testing.assert_array_equal(xy_codes(xy, resolution=1e-9), expected)
+    np.testing.assert_array_equal(xy_codes(xy), expected)
+
+
+def test_groups_xy():
+    xy = np.repeat(np.column_stack([np.arange(50) * 10.0, np.zeros(50)]), 3, axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pp = PointPattern.from_arrays(xy, ["a", "b", "c"] * 50)
+    split = thin(pp, seed=4, groups="xy")
+    explicit = thin(pp, seed=4, groups=xy_codes(pp.xy))
+    np.testing.assert_array_equal(split.assignment, explicit.assignment)
+    np.testing.assert_array_equal(split.groups, np.arange(150) // 3)
+    for g in range(50):
+        assert len(set(split.assignment[split.groups == g])) == 1
+    assert "groups=50" in repr(split)
+    with pytest.raises(ValueError, match="'xy'"):
+        thin(pp, groups="cell")
+
+
+def test_groups_xy_single_location():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pp = PointPattern.from_arrays(np.full((20, 2), 7.0), ["a", "b"] * 10)
+        split = thin(pp, seed=0, groups="xy")
+    assert [split[nm].n for nm in split.names].count(20) == 1
+    assert "groups=1" in repr(split)

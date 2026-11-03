@@ -23,11 +23,13 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Literal
 
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
 
+from smalti._xy import xy_codes
 from smalti.data.pattern import PointPattern
 
 DEFAULT_FRACS: Mapping[str, float] = MappingProxyType({"fit": 0.5, "val": 0.2, "test": 0.3})
@@ -72,6 +74,7 @@ class Split:
     seed: int | None
     groups: np.ndarray | None = None  # (n,) int, group code of each point
     _parts: Mapping[str, PointPattern] = field(init=False, repr=False)
+    _n_groups: int | None = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         fracs = _check_fracs(self.fracs)
@@ -91,12 +94,13 @@ class Split:
             raise ValueError(f"assignment values must lie in [0, {len(names)})")
         assignment = assignment.astype(np.int8)
 
-        groups = self.groups
+        groups, n_groups = self.groups, None
         if groups is not None:
             groups = np.array(groups)
             if groups.shape != (n,):
                 raise ValueError(f"groups must have shape ({n},), got {groups.shape}")
             groups.setflags(write=False)
+            n_groups = len(pd.unique(groups))
 
         assignment.setflags(write=False)
         parts = {nm: self.source.subset(assignment == k) for k, nm in enumerate(names)}
@@ -105,6 +109,7 @@ class Split:
         object.__setattr__(self, "fracs", MappingProxyType(fracs))
         object.__setattr__(self, "groups", groups)
         object.__setattr__(self, "_parts", MappingProxyType(parts))
+        object.__setattr__(self, "_n_groups", n_groups)
 
     def __getitem__(self, name: str) -> PointPattern:
         """The points of one part.
@@ -201,9 +206,8 @@ class Split:
 
     def __repr__(self) -> str:
         head = f"seed={self.seed}, n={self.source.n}"
-        if self.groups is not None:
-            n_groups = len(np.unique(self.groups)) if self.groups.size else 0
-            head += f", groups={n_groups}"
+        if self._n_groups is not None:
+            head += f", groups={self._n_groups}"
         sizes = [self[nm].n for nm in self.names]
         w = max(len(nm) for nm in self.names)
         cw = max(len(str(s)) for s in sizes)
@@ -219,7 +223,8 @@ def thin(
     fracs: Mapping[str, float] | None = None,
     *,
     seed: int | None = 0,
-    groups: ArrayLike | None = None,
+    groups: ArrayLike | Literal["xy"] | None = None,
+    xy_resolution: float = 1e-3,
     min_fit_count: int = 5,
 ) -> Split:
     """Split a pattern by independent random thinning.
@@ -237,10 +242,16 @@ def thin(
         ``{"fit": 0.5, "val": 0.2, "test": 0.3}``.
     seed : int, optional
         Seed for `numpy.random.default_rng`; None draws a fresh seed.
-    groups : array-like, optional
+    groups : array-like or "xy", optional
         (n,) hashable label of each point. All points with the same label go
         to the same part, e.g. to keep transcripts of one cell together.
-        Missing labels are not allowed.
+        Missing labels are not allowed. ``"xy"`` groups points by location,
+        so points at the same place (e.g. several marks in one bin of binned
+        data) stay in the same part.
+    xy_resolution : float
+        Distance in micrometres up to which coordinates count as the same
+        location, for ``groups="xy"`` and the shared-coordinates warning;
+        see `smalti._xy.xy_codes`.
     min_fit_count : int
         Warn about types with fewer points than this in the fit part.
 
@@ -251,8 +262,8 @@ def thin(
     Raises
     ------
     ValueError
-        If ``fracs`` is invalid, or ``groups`` has the wrong length or
-        missing values.
+        If ``fracs`` is invalid, ``groups`` has the wrong length or missing
+        values, or ``groups`` is a string other than ``"xy"``.
 
     Warns
     -----
@@ -268,6 +279,10 @@ def thin(
     >>> train = split.fit
     >>> split.offset("test")  # log(0.3 / 0.5)
     -0.5108256237659907
+
+    Keep points of one bin together:
+
+    >>> split = thin(binned, seed=1, groups="xy")
     """
     fracs = _check_fracs(DEFAULT_FRACS if fracs is None else fracs)
     names = tuple(fracs)
@@ -280,19 +295,26 @@ def thin(
     if groups is None:
         assignment = rng.choice(len(names), size=n, p=probs)
     else:
-        groups = np.asarray(groups)
-        if groups.shape != (n,):
-            raise ValueError(f"groups must have shape ({n},), got {groups.shape}")
-        codes, uniques = pd.factorize(groups)
-        if (codes < 0).any():
-            raise ValueError("groups contains missing values")
-        draws = rng.choice(len(names), size=len(uniques), p=probs)
+        if isinstance(groups, str):
+            if groups != "xy":
+                raise ValueError(f"groups must be 'xy' or an array of labels, got {groups!r}")
+            codes = xy_codes(pattern.xy, xy_resolution)
+            n_groups = int(codes.max()) + 1 if n else 0
+        else:
+            groups = np.asarray(groups)
+            if groups.shape != (n,):
+                raise ValueError(f"groups must have shape ({n},), got {groups.shape}")
+            codes, uniques = pd.factorize(groups)
+            if (codes < 0).any():
+                raise ValueError("groups contains missing values")
+            n_groups = len(uniques)
+        draws = rng.choice(len(names), size=n_groups, p=probs)
         assignment = draws[codes]
 
     split = Split(pattern, assignment, names, fracs, seed, codes)
 
     if groups is None:
-        n_dup = _count_shared_coordinates(pattern.xy)
+        n_dup = _count_shared_coordinates(pattern.xy, xy_resolution)
         if n_dup:
             warnings.warn(
                 f"{n_dup} points share identical coordinates with another point; they may end "
@@ -338,6 +360,7 @@ def _check_fracs(fracs: Mapping[str, float]) -> dict[str, float]:
     return out
 
 
-def _count_shared_coordinates(xy: np.ndarray) -> int:
-    """Number of points whose coordinates are shared with at least one other point."""
-    return int(pd.DataFrame(xy).duplicated(keep=False).sum())
+def _count_shared_coordinates(xy: np.ndarray, resolution: float) -> int:
+    """Number of points whose location is shared with at least one other point."""
+    codes = xy_codes(xy, resolution)
+    return int((np.bincount(codes)[codes] > 1).sum())
