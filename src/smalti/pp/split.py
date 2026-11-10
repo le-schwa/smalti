@@ -295,19 +295,7 @@ def thin(
     if groups is None:
         assignment = rng.choice(len(names), size=n, p=probs)
     else:
-        if isinstance(groups, str):
-            if groups != "xy":
-                raise ValueError(f"groups must be 'xy' or an array of labels, got {groups!r}")
-            codes = xy_codes(pattern.xy, xy_resolution)
-            n_groups = int(codes.max()) + 1 if n else 0
-        else:
-            groups = np.asarray(groups)
-            if groups.shape != (n,):
-                raise ValueError(f"groups must have shape ({n},), got {groups.shape}")
-            codes, uniques = pd.factorize(groups)
-            if (codes < 0).any():
-                raise ValueError("groups contains missing values")
-            n_groups = len(uniques)
+        codes, n_groups = _group_codes(pattern, groups, xy_resolution)
         draws = rng.choice(len(names), size=n_groups, p=probs)
         assignment = draws[codes]
 
@@ -358,6 +346,29 @@ def _check_fracs(fracs: Mapping[str, float]) -> dict[str, float]:
     if len(out) > np.iinfo(np.int8).max:
         raise ValueError(f"at most {np.iinfo(np.int8).max} parts are supported")
     return out
+
+
+def _group_codes(
+    pattern: PointPattern, groups: ArrayLike | str, xy_resolution: float
+) -> tuple[np.ndarray, int]:
+    """(n,) int group code of each point in ``[0, n_groups)``, and ``n_groups``.
+
+    ``groups`` is ``"xy"`` (group by location, see `smalti._xy.xy_codes`) or
+    an (n,) array of hashable labels without missing values.
+    """
+    n = pattern.n
+    if isinstance(groups, str):
+        if groups != "xy":
+            raise ValueError(f"groups must be 'xy' or an array of labels, got {groups!r}")
+        codes = xy_codes(pattern.xy, xy_resolution)
+        return codes, int(codes.max()) + 1 if n else 0
+    groups = np.asarray(groups)
+    if groups.shape != (n,):
+        raise ValueError(f"groups must have shape ({n},), got {groups.shape}")
+    codes, uniques = pd.factorize(groups)
+    if (codes < 0).any():
+        raise ValueError("groups contains missing values")
+    return codes, len(uniques)
 
 
 def _count_shared_coordinates(xy: np.ndarray, resolution: float) -> int:
