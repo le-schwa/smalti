@@ -25,8 +25,9 @@ class Domain:
     follow x; y increases with the row index (no flip). A point exactly on a
     pixel edge belongs to the pixel with the higher index.
 
-    ``labels`` is copied on construction and set read-only; ``names`` is stored
-    as a read-only mapping.
+    ``labels`` is copied on construction, stored in the smallest signed integer
+    dtype that holds its values (int8 for up to 127 compartments) and set
+    read-only; ``names`` is stored as a read-only mapping.
 
     Parameters
     ----------
@@ -49,7 +50,7 @@ class Domain:
         If any of the invariants above is violated.
     """
 
-    labels: np.ndarray  # (H, W) int, -1 unobserved, 0 empty, >= 1 compartment
+    labels: np.ndarray  # (H, W) compact int, -1 unobserved, 0 empty, >= 1 compartment
     px_um: float  # pixel edge length in µm
     origin: tuple[float, float] = (0.0, 0.0)  # (x0, y0) in µm of the corner of pixel [0, 0]
     names: Mapping[int, str] = field(default_factory=dict)  # label -> compartment name
@@ -60,12 +61,13 @@ class Domain:
         if labels.ndim != 2:
             raise ValueError(f"labels must be 2-D, got shape {labels.shape}")
         if labels.dtype == bool:
-            labels = labels.astype(np.int64)
+            labels = labels.astype(np.int8)
         elif not np.issubdtype(labels.dtype, np.integer):
             raise ValueError(f"labels must be an integer or boolean array, got {labels.dtype}")
-        labels = labels.astype(np.int64)
         if labels.size and labels.min() < -1:
             raise ValueError("labels must be >= -1")
+        # `np.array` above already copied, so this never aliases the input.
+        labels = labels.astype(_label_dtype(labels), copy=False)
 
         px_um = float(self.px_um)
         if not (math.isfinite(px_um) and px_um > 0):
@@ -375,6 +377,15 @@ def _check_names(names: Mapping[int, str]) -> dict[int, str]:
     if len(set(out.values())) != len(out):
         raise ValueError(f"compartment names must be unique, got {sorted(out.values())}")
     return out
+
+
+def _label_dtype(labels: np.ndarray) -> type[np.signedinteger]:
+    """Smallest signed integer dtype that holds every value of ``labels`` (>= -1)."""
+    hi = int(labels.max()) if labels.size else 0
+    for dtype in (np.int8, np.int16, np.int32):
+        if hi <= np.iinfo(dtype).max:
+            return dtype
+    return np.int64
 
 
 def _n_pixels(length_um: float, px_um: float) -> int:

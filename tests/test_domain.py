@@ -189,3 +189,15 @@ def test_top_level_import():
     import smalti
 
     assert smalti.Domain is Domain
+
+
+# 13
+def test_compact_label_dtype():
+    d = Domain(LABELS, 10.0, names=NAMES)
+    assert d.labels.dtype == np.int8
+    np.testing.assert_array_equal(d.labels, LABELS)
+    big = Domain(np.array([[-1, 0], [1, 200]]), 10.0, names={1: "a", 200: "b"})
+    assert big.labels.dtype == np.int16
+    assert big.labels[1, 1] == 200
+    assert not big.labels.flags.writeable
+    assert Domain.from_labels(np.array([[True, False]]), 1.0).labels.dtype == np.int8
