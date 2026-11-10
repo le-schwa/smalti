@@ -19,7 +19,7 @@ import pandas as pd
 from matplotlib.colors import LogNorm
 
 from smalti import PointPattern
-from smalti.pp import thin
+from smalti.pp import subsample, thin
 
 
 def repo_root() -> Path:
@@ -102,9 +102,15 @@ print(f"{pp}  (built in {time.perf_counter() - t:.1f} s)")
 for w in caught:
     print("warning:", w.message)
 
+# %% Subsample the microbes; points in the same bin are kept or dropped together
+t = time.perf_counter()
+small = subsample(pp, n={"microbe": 40_000}, seed=0, groups="xy")
+print(f"{small}  (subsampled in {time.perf_counter() - t:.1f} s)")
+small.counts().groupby(level=0).sum()
+
 # %% Split: points in the same bin stay in the same part
 t = time.perf_counter()
-sp = thin(pp, seed=SEED, groups="xy")
+sp = thin(small, seed=SEED, groups="xy")
 print(f"{sp}  (split in {time.perf_counter() - t:.1f} s)")
 sp.counts().groupby(level=0).sum()
 
