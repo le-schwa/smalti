@@ -12,17 +12,13 @@ then split with `thin`.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
 
+from smalti._support import UNOBSERVED, Support, allowed_table, resolve_support
 from smalti.data.domain import Domain
 from smalti.data.pattern import PointPattern
-
-Support = Mapping[str, str | Sequence[str]]
-
-UNOBSERVED = -1
 
 
 def support_mask(
@@ -56,9 +52,9 @@ def support_mask(
     --------
     >>> inside = pattern.subset(support_mask(pattern, domain, {"cell": "tissue"}))
     """
-    allowed = _resolve_support(pattern, domain, support)
+    allowed = resolve_support(pattern.blocks, domain, support)
     labels = domain.label_at(pattern.xy)
-    out = _allowed_table(allowed, domain)[pattern.point_block, labels - UNOBSERVED]
+    out = allowed_table(allowed, domain)[pattern.point_block, labels - UNOBSERVED]
     out.setflags(write=False)
     return out
 
@@ -124,7 +120,7 @@ def check_alignment(
     ):
         if not 0 <= value <= 1:
             raise ValueError(f"{what} must be in [0, 1], got {value!r}")
-    allowed = _resolve_support(pattern, domain, support)
+    allowed = resolve_support(pattern.blocks, domain, support)
     labels = domain.label_at(pattern.xy)
     codes = sorted(domain.names)
     columns = ["unobserved", "empty", *(domain.names[k] for k in codes)]
@@ -153,41 +149,6 @@ def check_alignment(
 
 # ----------------------------------------------------------------------
 # Helpers
-
-
-def _resolve_support(
-    pattern: PointPattern, domain: Domain, support: Support | None
-) -> list[frozenset[int]]:
-    """Allowed labels of each block, indexed like ``pattern.blocks``."""
-    everywhere = frozenset(domain.names)
-    allowed = [everywhere] * len(pattern.blocks)
-    if support is None:
-        return allowed
-    unknown = [b for b in support if b not in pattern.blocks]
-    if unknown:
-        raise ValueError(f"unknown blocks {unknown}; blocks are {list(pattern.blocks)}")
-    code = {v: k for k, v in domain.names.items()}
-    for block, comps in support.items():
-        comps = [comps] if isinstance(comps, str) else list(comps)
-        if not comps:
-            raise ValueError(f"block {block!r} has an empty support")
-        missing = [c for c in comps if c not in code]
-        if missing:
-            raise ValueError(
-                f"unknown compartments {missing} for block {block!r}; "
-                f"compartments are {list(domain.compartments)}"
-            )
-        allowed[pattern.blocks.index(block)] = frozenset(code[c] for c in comps)
-    return allowed
-
-
-def _allowed_table(allowed: list[frozenset[int]], domain: Domain) -> np.ndarray:
-    """(n_blocks, n_labels) bool lookup; column ``k + 1`` is label ``k``."""
-    n_labels = max(domain.names, default=0) + 2
-    table = np.zeros((len(allowed), n_labels), dtype=bool)
-    for b, labels in enumerate(allowed):
-        table[b, [k - UNOBSERVED for k in labels]] = True
-    return table
 
 
 def _compartment_list(labels: frozenset[int], domain: Domain) -> str:
