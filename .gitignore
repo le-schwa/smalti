@@ -5,8 +5,9 @@ __pycache__/
 build/
 dist/
 
-# Environments
-.venv/
+# Environments (.venv is a symlink to .venv.nosync, which iCloud does not sync)
+.venv
+.venv.nosync/
 
 # Tool caches
 .pytest_cache/
