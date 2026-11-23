@@ -20,3 +20,6 @@ dist/
 
 # Local data (raw GEO files, converted outputs)
 /data/
+
+# Example outputs (figures)
+/examples/ntekas/out/
