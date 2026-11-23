@@ -48,9 +48,10 @@ class LinearInteraction(nn.Module):
     Notes
     -----
     Not built yet, but placed in `forward`: a Geyer-type saturation bounds
-    the finished sum ``S`` (so it acts on ``S``, not on ``theta``), and a hard
-    core adds a penalty after the saturation, so that the bound never caps the
-    exclusion. `profile` stays the unsaturated ``phi``.
+    the finished sum ``S`` (so it acts on ``S``, not on ``theta``). A
+    `HardCore` is not part of the model: `pseudo_nll` adds its penalty to the
+    output of `forward`, after any saturation, so that the bound never caps
+    the exclusion. `profile` stays the unsaturated ``phi`` without hard core.
     """
 
     def __init__(self, vocab: Sequence[tuple[str, str]], basis: RadialBasis) -> None:
@@ -104,8 +105,8 @@ class LinearInteraction(nn.Module):
         s = torch.einsum("ukt,kct->uc", n, self.theta())
         # Saturation (not built): a Geyer-type bound acts here, on the finished
         # sum, e.g. s = saturate(s).
-        # Hard core (not built): a penalty per neighbour inside r0, added after
-        # the saturation, e.g. s = s - penalty * n_close.
+        # Hard core: not part of the model. `pseudo_nll` adds the HardCore
+        # penalty to the result, i.e. after any saturation here.
         return s
 
     @torch.no_grad()

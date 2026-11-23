@@ -10,8 +10,10 @@ pseudolikelihood per point of a part ``s`` of a split is
 with quadrature nodes ``u_j`` of weight ``w`` and the offset
 ``delta_s = log(p_s / p_fit)`` of `smalti.pp.Split.offset`. The neighbour
 sums in ``S`` always run over the fit part (the conditioning), whichever part
-is scored. `gibbs_design` precomputes everything that does not depend on the
-interaction parameters; `pseudo_nll` evaluates the PNLL for a model.
+is scored. With a `HardCore`, ``S`` also gets ``-penalty * h_b(u)`` for the
+types of block ``b``, added after the interaction. `gibbs_design` precomputes
+everything that does not depend on the interaction parameters; `pseudo_nll`
+evaluates the PNLL for a model.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from smalti._support import Support
 from smalti.data.domain import Domain
 from smalti.data.pattern import PointPattern, Vocab, _check_vocab, _normalise_vocab
 from smalti.model.basis import RadialBasis, neighbour_sums
+from smalti.model.hardcore import HardCore
 from smalti.model.intensity import Intensity
 from smalti.model.quadrature import Quadrature
 from smalti.pp.check import support_mask
@@ -39,7 +42,8 @@ class GibbsDesign:
     """Everything the PNLL of one scored part needs, precomputed.
 
     Inputs are copied into torch tensors on construction: float32, except
-    ``mark`` and the ``active`` indices (int64) and ``support`` (bool).
+    ``mark``, the ``active`` indices and ``type_block`` (int64) and
+    ``support`` (bool). The hard-core fields are either all given or all None.
 
     Parameters
     ----------
@@ -66,6 +70,15 @@ class GibbsDesign:
         Area of every node in µm², > 0.
     offset : float
         Log-intensity offset ``delta_s`` of the scored part, finite.
+    hc_pts : Tensor, optional
+        (n, B) number of conditioning points of each block inside its hard-core
+        radius, at every scored point.
+    hc_quad : Tensor, optional
+        (M, B) the same at every node.
+    type_block : Tensor, optional
+        (T,) int64 block index of every type, in ``[0, B)``.
+    hc_penalty : float, optional
+        Penalty per excluding neighbour, finite and > 0.
 
     Raises
     ------
@@ -88,6 +101,10 @@ class GibbsDesign:
     support: Tensor  # (M, T) bool
     weight: float  # µm² per node
     offset: float  # delta_s
+    hc_pts: Tensor | None = None  # (n, B) float32
+    hc_quad: Tensor | None = None  # (M, B) float32
+    type_block: Tensor | None = None  # (T,) int64
+    hc_penalty: float | None = None
 
     def __post_init__(self) -> None:
         vocab = _normalise_vocab(self.vocab)
@@ -154,7 +171,10 @@ class GibbsDesign:
         if not math.isfinite(offset):
             raise ValueError(f"offset must be finite, got {self.offset!r}")
 
+        hc = self._check_hard_core(n, m, t_types)
+
         for name, value in (
+            *hc.items(),
             ("vocab", vocab),
             ("mark", mark),
             ("log_lam_pts", log_lam_pts),
@@ -168,6 +188,47 @@ class GibbsDesign:
             ("offset", offset),
         ):
             object.__setattr__(self, name, value)
+
+    def _check_hard_core(self, n: int, m: int, t_types: int) -> dict:
+        fields = ("hc_pts", "hc_quad", "type_block", "hc_penalty")
+        given = [getattr(self, f) is not None for f in fields]
+        if not any(given):
+            return {}
+        if not all(given):
+            raise ValueError(f"the hard-core fields {list(fields)} must be all given or all None")
+        type_block = _tensor(self.type_block, torch.int64)
+        hc_pts = _tensor(self.hc_pts, torch.float32)
+        hc_quad = _tensor(self.hc_quad, torch.float32)
+        if hc_pts.ndim != 2 or hc_pts.shape[0] != n:
+            raise ValueError(f"hc_pts must have shape ({n}, B), got {tuple(hc_pts.shape)}")
+        n_blocks = hc_pts.shape[1]
+        if hc_quad.shape != (m, n_blocks):
+            raise ValueError(
+                f"hc_quad must have shape ({m}, {n_blocks}), got {tuple(hc_quad.shape)}"
+            )
+        if type_block.shape != (t_types,):
+            raise ValueError(
+                f"type_block must have shape ({t_types},), got {tuple(type_block.shape)}"
+            )
+        if t_types and (type_block.min() < 0 or type_block.max() >= n_blocks):
+            raise ValueError(f"type_block must lie in [0, {n_blocks})")
+        for what, hc in (("hc_pts", hc_pts), ("hc_quad", hc_quad)):
+            if not (torch.isfinite(hc).all() and (hc >= 0).all()):
+                raise ValueError(f"{what} must be finite and >= 0")
+        penalty = float(self.hc_penalty)
+        if not (math.isfinite(penalty) and penalty > 0):
+            raise ValueError(f"hc_penalty must be finite and > 0, got {self.hc_penalty!r}")
+        return {
+            "hc_pts": hc_pts,
+            "hc_quad": hc_quad,
+            "type_block": type_block,
+            "hc_penalty": penalty,
+        }
+
+    @property
+    def has_hard_core(self) -> bool:
+        """Whether the design carries a hard core."""
+        return self.hc_penalty is not None
 
     @property
     def n_points(self) -> int:
@@ -200,11 +261,14 @@ class GibbsDesign:
             self.nb_quad_values,
             self.support,
         )
+        if self.has_hard_core:
+            tensors += (self.hc_pts, self.hc_quad, self.type_block)
         mb = sum(t.numel() * t.element_size() for t in tensors) / 1e6
+        hc = f"hard core (penalty {self.hc_penalty:g})" if self.has_hard_core else "no hard core"
         return (
             f"GibbsDesign({self.n_points:,} points ({self.nb_pts_active.numel():,} active), "
             f"{self.n_nodes:,} nodes ({self.nb_quad_active.numel():,} active), "
-            f"T={self.n_types}, K={self.n_basis}, offset={self.offset:+.4g}, {mb:.1f} MB)"
+            f"T={self.n_types}, K={self.n_basis}, offset={self.offset:+.4g}, {hc}, {mb:.1f} MB)"
         )
 
 
@@ -219,6 +283,7 @@ def gibbs_design(
     exclude_zero: bool | None = None,
     domain: Domain | None = None,
     support: Support | None = None,
+    hard_core: HardCore | None = None,
 ) -> GibbsDesign:
     """Precompute the PNLL terms of ``points``, conditioned on ``conditioning``.
 
@@ -246,6 +311,10 @@ def gibbs_design(
         lies in the support of its block.
     support : mapping of str to str or sequence of str, optional
         The support used for ``quad``; only used with ``domain``.
+    hard_core : HardCore, optional
+        Exclusion of conditioning points of the same block closer than
+        ``r0``; counted with the same ``exclude_zero`` as the neighbour sums.
+        Every ``r0`` must be below ``basis.r_max``.
 
     Returns
     -------
@@ -256,7 +325,9 @@ def gibbs_design(
     ValueError
         If the vocabularies of ``points``, ``conditioning`` and ``intensity``
         differ, a block of ``points`` is missing from ``quad``, or (with
-        ``domain``) points lie outside the support of their block.
+        ``domain``) points lie outside the support of their block, or (with
+        ``hard_core``) an ``r0`` is not below ``basis.r_max`` or a scored point
+        has a conditioning point of its own block closer than ``r0``.
 
     Notes
     -----
@@ -265,6 +336,10 @@ def gibbs_design(
     ``domain`` this is not checked; filter the points with
     ``points.subset(smalti.pp.support_mask(points, domain, support))`` first,
     or pass ``domain`` and ``support``.
+
+    With ``hard_core``, run ``hard_core.check`` on the whole pattern before
+    splitting it; a scored point inside ``r0`` of a conditioning point of its
+    own block would get ``-penalty`` in its point term and is an error here.
     """
     if not (points.vocab == conditioning.vocab == tuple(intensity.vocab)):
         raise ValueError("points, conditioning and intensity must have the same vocab")
@@ -278,6 +353,22 @@ def gibbs_design(
     nb_quad = neighbour_sums(quad.xy, conditioning, basis)
     log_lam_pts = intensity.log_lambda(points.xy)[np.arange(points.n), points.mark]
     log_lam_quad = np.array(intensity.log_lambda(quad.xy), dtype=np.float32)
+    hc = {}
+    if hard_core is not None:
+        too_wide = {b: r for b, r in hard_core.r0.items() if r >= basis.r_max}
+        if too_wide:
+            raise ValueError(
+                f"hard-core radii {too_wide} must be below r_max = {basis.r_max:g} µm; "
+                "the hard core corrects the interaction at short range"
+            )
+        hc_pts = hard_core.counts(points.xy, conditioning, exclude_zero=exclude_zero)
+        _check_points_outside_hard_core(points, hc_pts, hard_core)
+        hc = {
+            "hc_pts": hc_pts,
+            "hc_quad": hard_core.counts(quad.xy, conditioning),
+            "type_block": points.type_block,
+            "hc_penalty": hard_core.penalty,
+        }
     return GibbsDesign(
         vocab=points.vocab,
         mark=points.mark,
@@ -290,6 +381,7 @@ def gibbs_design(
         support=type_support,
         weight=quad.weight,
         offset=offset,
+        **hc,
     )
 
 
@@ -299,7 +391,9 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
     With the interaction at zero (``S == 0``) this is the Poisson negative
     log-likelihood of the fixed intensity. The exponent of the integral is
     clipped at ``EXP_CLIP`` (30) against overflow during fitting; the point
-    term stays exact. Both large sums are taken in float64.
+    term stays exact. Both large sums are taken in float64. A hard core in
+    ``design`` is added to ``S`` after the model, i.e. after any saturation
+    inside it.
 
     Parameters
     ----------
@@ -328,10 +422,14 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
     s_pts_all = _scatter(
         model(design.nb_pts_values.to(dtype)), design.nb_pts_active, design.n_points, t_types
     )
-    s_pts = s_pts_all.gather(1, design.mark[:, None]).squeeze(1)
     s_quad = _scatter(
         model(design.nb_quad_values.to(dtype)), design.nb_quad_active, design.n_nodes, t_types
     )
+    if design.has_hard_core:  # after the model: a bound on S never caps the exclusion
+        pen = design.hc_penalty
+        s_pts_all = s_pts_all - pen * design.hc_pts[:, design.type_block].to(dtype)
+        s_quad = s_quad - pen * design.hc_quad[:, design.type_block].to(dtype)
+    s_pts = s_pts_all.gather(1, design.mark[:, None]).squeeze(1)
 
     point_term = (design.log_lam_pts.to(dtype) + design.offset + s_pts).double().sum()
     exponent = torch.clamp(design.log_lam_quad.to(dtype) + design.offset + s_quad, max=EXP_CLIP)
@@ -369,4 +467,18 @@ def _check_points_in_support(points: PointPattern, domain: Domain, support: Supp
         raise ValueError(
             f"{int(outside.sum()):,} scored points lie outside the support of their block "
             f"({detail}); filter them with smalti.pp.support_mask"
+        )
+
+
+def _check_points_outside_hard_core(
+    points: PointPattern, hc_pts: np.ndarray, hard_core: HardCore
+) -> None:
+    own = hc_pts[np.arange(points.n), points.point_block] > 0
+    if own.any():
+        per_block = np.bincount(points.point_block[own], minlength=len(points.blocks))
+        detail = ", ".join(f"{b}: {c:,}" for b, c in zip(points.blocks, per_block) if c)
+        raise ValueError(
+            f"{int(own.sum()):,} scored points have a conditioning point of their own block "
+            f"closer than r0 ({detail}); they would get -{hard_core.penalty:g} in the point "
+            "term. Check r0 with HardCore.check on the whole pattern before splitting"
         )

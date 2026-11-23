@@ -1,5 +1,5 @@
 """Model building blocks: radial basis, neighbour sums, quadrature, intensity,
-interaction, pseudolikelihood and fitting.
+interaction, hard core, pseudolikelihood and fitting.
 
 The torch-based names (`LinearInteraction`, `GibbsDesign`, `gibbs_design`,
 `pseudo_nll`, `fit`) are imported on first access (PEP 562), so ``import smalti``
@@ -12,6 +12,7 @@ import importlib
 from typing import TYPE_CHECKING
 
 from smalti.model.basis import NeighbourSums, RadialBasis, neighbour_sums
+from smalti.model.hardcore import HardCore
 from smalti.model.intensity import HomogeneousIntensity, Intensity
 from smalti.model.quadrature import Quadrature, quadrature
 
@@ -30,6 +31,7 @@ _LAZY = {
 
 __all__ = [
     "GibbsDesign",
+    "HardCore",
     "HomogeneousIntensity",
     "Intensity",
     "LinearInteraction",

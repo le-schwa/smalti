@@ -14,6 +14,7 @@ from smalti.data.domain import Domain
 from smalti.data.pattern import PointPattern
 from smalti.model import (
     GibbsDesign,
+    HardCore,
     HomogeneousIntensity,
     LinearInteraction,
     RadialBasis,
@@ -293,3 +294,108 @@ def test_errors(fit, quad, basis, intensity):
     with pytest.raises(ValueError, match="offset"):
         dataclasses.replace(design, offset=np.nan)
     assert isinstance(design, GibbsDesign)
+
+
+# ----------------------------------------------------------------------
+# Hard core
+
+# fit cells are >= 22 µm apart; r0 = 15 < r_max = 25
+HC = HardCore({"cell": 15.0})
+
+
+def loop_pnll_hard_core(points, conditioning, quad, basis, intensity, theta, r0, penalty):
+    """The fit-against-fit PNLL with a cell hard core, with explicit loops and distances."""
+    n_pts = neighbour_sums(points.xy, conditioning, basis, exclude_zero=True).dense()
+    n_quad = neighbour_sums(quad.xy, conditioning, basis).dense()
+    support = quad.type_support(points)
+    cells = conditioning.xy[conditioning.point_block == conditioning.blocks.index("cell")]
+
+    def h(u, self_point):
+        d = np.linalg.norm(cells - u, axis=1)
+        return int(np.sum((d < r0) & ~(self_point & (d <= 1e-9))))
+
+    def s(n_row, c, u, self_point):
+        out = sum(
+            theta[k, c, t] * float(n_row[k, t])
+            for k in range(basis.n_basis)
+            for t in range(len(VOCAB))
+        )
+        if VOCAB[c][0] == "cell":
+            out -= penalty * h(u, self_point)
+        return out
+
+    point_term = sum(
+        intensity.log_lam[points.mark[i]] + s(n_pts[i], points.mark[i], points.xy[i], True)
+        for i in range(points.n)
+    )
+    integral = 0.0
+    for j in range(quad.n_nodes):
+        for c in range(len(VOCAB)):
+            if support[j, c]:
+                e = intensity.log_lam[c] + s(n_quad[j], c, quad.xy[j], False)
+                integral += np.exp(min(e, 30.0))
+    return -(point_term - quad.weight * integral) / points.n
+
+
+def test_hard_core_against_loop(fit, quad, basis, intensity):
+    model = random_model(basis)
+    design = gibbs_design(fit, fit, quad, basis, intensity, hard_core=HC)
+    assert design.has_hard_core and "hard core (penalty 30)" in repr(design)
+    theta = model.theta().detach().double().numpy()
+    expected = loop_pnll_hard_core(fit, fit, quad, basis, intensity, theta, 15.0, 30.0)
+    assert pseudo_nll(model, design).item() == pytest.approx(expected, rel=1e-5)
+
+
+def test_hard_core_acts_on_cell_types_only(fit, quad, basis, intensity):
+    design = gibbs_design(fit, fit, quad, basis, intensity, hard_core=HC)
+    plain = gibbs_design(fit, fit, quad, basis, intensity)
+    assert not plain.has_hard_core and "no hard core" in repr(plain)
+    hc_quad = design.hc_quad.numpy()
+    j = int(np.flatnonzero((quad.xy == [10.0, 10.0]).all(axis=1))[0])  # 7.1 µm from cell (5, 5)
+    np.testing.assert_array_equal(hc_quad[j], [1, 0])
+    assert (hc_quad[:, 1] == 0).all()
+    np.testing.assert_array_equal(design.type_block.numpy(), [0, 0, 1, 1])
+    # theta = 0: removing the cell-type mass of the excluded nodes is the whole effect
+    model = LinearInteraction(VOCAB, basis)
+    excluded = hc_quad[:, 0] > 0
+    assert excluded.any() and not excluded.all()
+    lam = np.exp(intensity.log_lam)
+    removed = quad.weight * excluded @ design.support.numpy()[:, :2] @ lam[:2] * (1 - np.exp(-30))
+    diff = pseudo_nll(model, plain).item() - pseudo_nll(model, design).item()
+    assert diff == pytest.approx(removed / fit.n, rel=1e-5)
+
+
+def test_hard_core_scored_point_too_close(fit, val, quad, basis, intensity):
+    # val cells: (25, 15) sits on a fit cell, (12, 8) is 7.6 µm from the fit cell (5, 5)
+    with pytest.raises(ValueError, match=r"2 scored points .*cell: 2.*HardCore.check"):
+        gibbs_design(val, fit, quad, basis, intensity, hard_core=HC)
+    ok = make(VAL_XY[1:], VAL_MARK[1:])  # without the coincident cell
+    with pytest.raises(ValueError, match="cell: 1"):
+        gibbs_design(ok, fit, quad, basis, intensity, hard_core=HC)
+    gibbs_design(ok, fit, quad, basis, intensity, hard_core=HardCore({"cell": 7.0}))
+
+
+def test_hard_core_radius_below_r_max(fit, quad, basis, intensity):
+    with pytest.raises(ValueError, match="below r_max"):
+        gibbs_design(fit, fit, quad, basis, intensity, hard_core=HardCore({"cell": 25.0}))
+
+
+def test_hard_core_gradient_only_on_A(fit, quad, basis, intensity):
+    design = gibbs_design(fit, fit, quad, basis, intensity, hard_core=HC)
+    model = random_model(basis)
+    pseudo_nll(model, design).backward()
+    assert model.A.grad is not None and torch.isfinite(model.A.grad).all()
+    assert [name for name, p in model.named_parameters() if p.grad is not None] == ["A"]
+    assert not design.hc_quad.requires_grad
+
+
+def test_hard_core_fields_all_or_none(fit, quad, basis, intensity):
+    design = gibbs_design(fit, fit, quad, basis, intensity, hard_core=HC)
+    with pytest.raises(ValueError, match="all given or all None"):
+        dataclasses.replace(design, hc_penalty=None)
+    with pytest.raises(ValueError, match="hc_quad must have shape"):
+        dataclasses.replace(design, hc_quad=design.hc_quad[:, :1])
+    with pytest.raises(ValueError, match="type_block must lie"):
+        dataclasses.replace(design, type_block=torch.tensor([0, 0, 2, 2]))
+    with pytest.raises(ValueError, match="hc_penalty"):
+        dataclasses.replace(design, hc_penalty=-1.0)
