@@ -18,6 +18,7 @@ from smalti.model import (
     HomogeneousIntensity,
     LinearInteraction,
     RadialBasis,
+    Saturation,
     gibbs_design,
     neighbour_sums,
     pseudo_nll,
@@ -303,8 +304,13 @@ def test_errors(fit, quad, basis, intensity):
 HC = HardCore({"cell": 15.0})
 
 
-def loop_pnll_hard_core(points, conditioning, quad, basis, intensity, theta, r0, penalty):
-    """The fit-against-fit PNLL with a cell hard core, with explicit loops and distances."""
+def loop_pnll_hard_core(
+    points, conditioning, quad, basis, intensity, theta, r0, penalty, sat=lambda s: s
+):
+    """The fit-against-fit PNLL with a cell hard core, with explicit loops and distances.
+
+    ``sat`` bounds the interaction sum before the hard-core penalty.
+    """
     n_pts = neighbour_sums(points.xy, conditioning, basis, exclude_zero=True).dense()
     n_quad = neighbour_sums(quad.xy, conditioning, basis).dense()
     support = quad.type_support(points)
@@ -320,6 +326,7 @@ def loop_pnll_hard_core(points, conditioning, quad, basis, intensity, theta, r0,
             for k in range(basis.n_basis)
             for t in range(len(VOCAB))
         )
+        out = sat(out)
         if VOCAB[c][0] == "cell":
             out -= penalty * h(u, self_point)
         return out
@@ -399,3 +406,40 @@ def test_hard_core_fields_all_or_none(fit, quad, basis, intensity):
         dataclasses.replace(design, type_block=torch.tensor([0, 0, 2, 2]))
     with pytest.raises(ValueError, match="hc_penalty"):
         dataclasses.replace(design, hc_penalty=-1.0)
+
+
+# Saturation
+
+
+def soft3(s):
+    return 3 * s / (3 + s) if s > 0 else s
+
+
+def test_saturation_against_loop(fit, quad, basis, intensity):
+    model = random_model(basis, scale=3.0)
+    sat_model = LinearInteraction(VOCAB, basis, saturation=Saturation(3.0))
+    with torch.no_grad():
+        sat_model.A.copy_(model.A)
+    design = gibbs_design(fit, fit, quad, basis, intensity)
+    theta = model.theta().detach().double().numpy()
+    expected = loop_pnll_hard_core(fit, fit, quad, basis, intensity, theta, 1e-6, 30.0, soft3)
+    assert pseudo_nll(sat_model, design).item() == pytest.approx(expected, rel=1e-5)
+    assert pseudo_nll(sat_model, design).item() != pytest.approx(pseudo_nll(model, design).item())
+
+
+def test_saturation_does_not_cap_hard_core(fit, quad, basis, intensity):
+    # attraction everywhere: every active node has S > 0, many beyond the bound
+    sat_model = LinearInteraction(VOCAB, basis, saturation=Saturation(3.0))
+    with torch.no_grad():
+        sat_model.A.fill_(2.0)
+    design = gibbs_design(fit, fit, quad, basis, intensity, hard_core=HC)
+    raw = torch.zeros(quad.n_nodes, len(VOCAB))
+    raw[design.nb_quad_active] = sat_model.raw(design.nb_quad_values).detach()
+    inside = (design.hc_quad[:, 0] > 0)[:, None] & design.support[:, :2] & (raw[:, :2] > 3.0)
+    assert inside.any()  # cell-type entries inside r0 whose raw S exceeds the bound
+    theta = sat_model.theta().detach().double().numpy()
+    expected = loop_pnll_hard_core(fit, fit, quad, basis, intensity, theta, 15.0, 30.0, soft3)
+    assert pseudo_nll(sat_model, design).item() == pytest.approx(expected, rel=1e-5)
+    # the exponent there is log lam + S_sat - 30: the exclusion survives the bound
+    j, c = (int(v) for v in inside.nonzero()[0])
+    assert intensity.log_lam[c] + soft3(raw[j, c].item()) - 30 < -20

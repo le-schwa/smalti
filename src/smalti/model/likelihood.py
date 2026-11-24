@@ -13,7 +13,8 @@ sums in ``S`` always run over the fit part (the conditioning), whichever part
 is scored. With a `HardCore`, ``S`` also gets ``-penalty * h_b(u)`` for the
 types of block ``b``, added after the interaction. `gibbs_design` precomputes
 everything that does not depend on the interaction parameters; `pseudo_nll`
-evaluates the PNLL for a model.
+evaluates the PNLL for a model; `saturation_report` shows how much a
+`Saturation` of ``S`` binds on a design.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 import torch
 from torch import Tensor, nn
 
@@ -438,6 +440,91 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
     exponent = torch.where(design.support, exponent.double(), -torch.inf)
     integral = design.weight * torch.exp(exponent).sum()
     return -(point_term - integral) / max(design.n_points, 1)
+
+
+@torch.no_grad()
+def saturation_report(model: nn.Module, design: GibbsDesign, *, tol: float = 0.05) -> pd.DataFrame:
+    """Raw against saturated ``S`` on a design: how much the bound binds.
+
+    The bound is guarding the model when ``raw_max`` is well above the bound
+    while ``frac_near_bound`` stays small; a ``frac_near_bound`` near 1 means
+    the bound carries the fit, and a ``raw_max`` far below the bound means it
+    is inert. The hard core is not included: this describes ``S`` only.
+
+    Parameters
+    ----------
+    model : nn.Module
+        Interaction with a ``vocab``, ``raw(n)`` (the unsaturated ``S``) and
+        ``saturation`` (None or a `Saturation`), e.g. `LinearInteraction`.
+    design : GibbsDesign
+        The locations to describe.
+    tol : float
+        An entry counts as near the bound if its saturated ``S`` is at least
+        ``bound * (1 - tol)``; in [0, 1).
+
+    Returns
+    -------
+    pd.DataFrame
+        Index ``where`` in ("points", "nodes"); columns ``n`` (entries
+        considered), ``frac_pos`` (fraction with raw ``S > 0``),
+        ``frac_near_bound``, ``raw_max``, ``raw_q99`` (99 % quantile of raw
+        ``S``) and ``sat_max`` (max of the saturated ``S``). Points count
+        their observed type only, nodes every type in the support. Locations
+        without neighbours are included with ``S == 0``. Without saturation,
+        ``frac_near_bound`` and ``sat_max`` are NaN; with no entries all
+        statistics but ``n`` are NaN.
+
+    Raises
+    ------
+    TypeError
+        If ``model`` has no ``raw`` method.
+    ValueError
+        If the vocabularies of ``model`` and ``design`` differ, or ``tol`` is
+        not in [0, 1).
+    """
+    if not callable(getattr(model, "raw", None)):
+        raise TypeError(
+            f"{type(model).__name__} has no raw method; saturation_report needs the "
+            "unsaturated S, e.g. from LinearInteraction.raw"
+        )
+    if tuple(model.vocab) != design.vocab:
+        raise ValueError("model and design must have the same vocab")
+    if not 0.0 <= tol < 1.0:
+        raise ValueError(f"tol must lie in [0, 1), got {tol!r}")
+    saturation = getattr(model, "saturation", None)
+    dtype = next(model.parameters()).dtype
+    t_types = design.n_types
+
+    raw_pts = _scatter(
+        model.raw(design.nb_pts_values.to(dtype)), design.nb_pts_active, design.n_points, t_types
+    )
+    raw_quad = _scatter(
+        model.raw(design.nb_quad_values.to(dtype)), design.nb_quad_active, design.n_nodes, t_types
+    )
+    entries = {
+        "points": raw_pts.gather(1, design.mark[:, None]).squeeze(1),
+        "nodes": raw_quad[design.support],
+    }
+    rows = {}
+    for where, raw in entries.items():
+        raw = raw.double().numpy()
+        row = {"n": raw.size}
+        empty = raw.size == 0
+        row["frac_pos"] = np.nan if empty else float(np.mean(raw > 0))
+        if saturation is None or empty:
+            row["frac_near_bound"] = np.nan
+            sat_max = np.nan
+        else:
+            sat = saturation(torch.from_numpy(raw)).numpy()
+            row["frac_near_bound"] = float(np.mean(sat >= saturation.bound * (1 - tol)))
+            sat_max = float(sat.max())
+        row["raw_max"] = np.nan if empty else float(raw.max())
+        row["raw_q99"] = np.nan if empty else float(np.quantile(raw, 0.99))
+        row["sat_max"] = sat_max
+        rows[where] = row
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table.index.name = "where"
+    return table
 
 
 # ----------------------------------------------------------------------

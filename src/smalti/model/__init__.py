@@ -1,8 +1,8 @@
 """Model building blocks: radial basis, neighbour sums, quadrature, intensity,
-interaction, hard core, pseudolikelihood and fitting.
+interaction, saturation, hard core, pseudolikelihood and fitting.
 
-The torch-based names (`LinearInteraction`, `GibbsDesign`, `gibbs_design`,
-`pseudo_nll`, `fit`) are imported on first access (PEP 562), so ``import smalti``
+The torch-based names (`LinearInteraction`, `Saturation`, `saturate`,
+`GibbsDesign`, `gibbs_design`, `pseudo_nll`, `saturation_report`, `fit`) are imported on first access (PEP 562), so ``import smalti``
 does not load torch.
 """
 
@@ -18,7 +18,8 @@ from smalti.model.quadrature import Quadrature, quadrature
 
 if TYPE_CHECKING:
     from smalti.model.interaction import LinearInteraction
-    from smalti.model.likelihood import GibbsDesign, gibbs_design, pseudo_nll
+    from smalti.model.likelihood import GibbsDesign, gibbs_design, pseudo_nll, saturation_report
+    from smalti.model.saturation import Saturation, saturate
     from smalti.model.training import fit
 
 _LAZY = {
@@ -26,6 +27,9 @@ _LAZY = {
     "GibbsDesign": "smalti.model.likelihood",
     "gibbs_design": "smalti.model.likelihood",
     "pseudo_nll": "smalti.model.likelihood",
+    "saturation_report": "smalti.model.likelihood",
+    "Saturation": "smalti.model.saturation",
+    "saturate": "smalti.model.saturation",
     "fit": "smalti.model.training",
 }
 
@@ -38,11 +42,14 @@ __all__ = [
     "NeighbourSums",
     "Quadrature",
     "RadialBasis",
+    "Saturation",
     "fit",
     "gibbs_design",
     "neighbour_sums",
     "pseudo_nll",
     "quadrature",
+    "saturate",
+    "saturation_report",
 ]
 
 

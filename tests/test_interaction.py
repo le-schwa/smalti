@@ -5,7 +5,7 @@ import pytest
 import torch
 
 import smalti
-from smalti.model import LinearInteraction, RadialBasis
+from smalti.model import LinearInteraction, RadialBasis, Saturation, saturate
 
 VOCAB2 = (("cell", "enterocyte"), ("microbe", "Bacteroides"))
 
@@ -149,3 +149,31 @@ def test_neighbour_sums_values_fit():
 
 def test_top_level_import():
     assert smalti.model.LinearInteraction is LinearInteraction
+
+
+def test_without_saturation_forward_is_raw():
+    model = make()
+    assert model.saturation is None
+    n = torch.rand(6, 4, 3) * 5
+    assert torch.equal(model(n), model.raw(n))  # bitwise
+
+
+def test_with_saturation():
+    sat = Saturation(1.0, "soft")
+    model = make()
+    sat_model = LinearInteraction(model.vocab, model.basis, saturation=sat)
+    with torch.no_grad():
+        sat_model.A.copy_(model.A)
+    n = torch.rand(6, 4, 3) * 5
+    raw = sat_model.raw(n)
+    assert (raw > 1.0).any() and (raw < 0).any()
+    assert torch.equal(raw, model(n))
+    assert torch.equal(sat_model(n), saturate(raw, 1.0, "soft"))
+    assert (sat_model(n) < 1.0).all()
+    r = np.linspace(0, 130, 27)
+    np.testing.assert_array_equal(sat_model.profile(r), model.profile(r))  # phi is unbounded
+    assert repr(sat_model).endswith("free parameters, Saturation(soft, bound 1))")
+    with pytest.raises(ValueError, match="K = 4"):
+        sat_model.raw(torch.zeros(2, 5, 3))
+    with pytest.raises(TypeError, match="Saturation"):
+        LinearInteraction(VOCAB2, model.basis, saturation=3.0)
