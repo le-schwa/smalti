@@ -166,6 +166,13 @@ class LinearInteraction(nn.Module):
         b = torch.as_tensor(self.basis(r), dtype=theta.dtype, device=theta.device)
         return torch.einsum("rk,kct->rct", b, theta).cpu().numpy()
 
+    def penalty(self) -> Tensor:
+        """0-dim float64 penalty on ``theta``; 0 (no regulariser yet).
+
+        Callers add it to the data term, ``pseudo_nll(...) + model.penalty()``.
+        """
+        return torch.zeros((), dtype=torch.float64, device=self.A.device)
+
     @property
     def n_free(self) -> int:
         """Number of free parameters, ``K * T * (T + 1) / 2``."""

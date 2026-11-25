@@ -46,10 +46,12 @@ def fit(
         Model whose parameters are fitted, in place.
     loss_fit : callable
         No-argument function returning the scalar training loss, e.g.
-        ``lambda: pseudo_nll(model, design_fit)``.
+        ``lambda: pseudo_nll(model, design_fit)``; with a `GibbsModel`,
+        ``lambda: pseudo_nll(model, design_fit) + model.penalty()``, since
+        `pseudo_nll` does not include the penalties.
     loss_val : callable, optional
         No-argument function returning the scalar validation loss; evaluated
-        without gradient.
+        without gradient. Usually the data term only, without penalties.
     lr : float
         Adam learning rate, > 0.
     epochs : int

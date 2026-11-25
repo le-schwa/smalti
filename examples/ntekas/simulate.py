@@ -96,9 +96,9 @@ def run_chain(key: str, seed: int) -> dict:
     t = time.perf_counter()
     draw, trace = birth_death(
         model,
-        intensity,
         quad,
         fit_pp,
+        intensity=intensity,
         resample=spec["resample"],
         hard_core=hard_core,
         saturate_frozen_separately=spec["separately"],

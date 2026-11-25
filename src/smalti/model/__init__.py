@@ -3,8 +3,9 @@ interaction, saturation, hard core, pseudolikelihood, fitting and simulation.
 
 The torch-based names (`LinearInteraction`, `Saturation`, `saturate`,
 `GibbsDesign`, `gibbs_design`, `pseudo_nll`, `saturation_report`, `fit`,
-`birth_death`) are imported on first access (PEP 562), so ``import smalti``
-does not load torch.
+`birth_death`, `GroundMarkIntensity`, `GibbsModel`, `Term`, `Const`,
+`Region`) are imported on first access (PEP 562), so ``import smalti`` does
+not load torch.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from smalti.model.intensity import HomogeneousIntensity, Intensity
 from smalti.model.quadrature import Quadrature, quadrature
 
 if TYPE_CHECKING:
+    from smalti.model.ground_mark import Const, GibbsModel, GroundMarkIntensity, Region, Term
     from smalti.model.interaction import LinearInteraction
     from smalti.model.likelihood import GibbsDesign, gibbs_design, pseudo_nll, saturation_report
     from smalti.model.saturation import Saturation, saturate
@@ -25,6 +27,11 @@ if TYPE_CHECKING:
     from smalti.model.training import fit
 
 _LAZY = {
+    "Const": "smalti.model.ground_mark",
+    "GibbsModel": "smalti.model.ground_mark",
+    "GroundMarkIntensity": "smalti.model.ground_mark",
+    "Region": "smalti.model.ground_mark",
+    "Term": "smalti.model.ground_mark",
     "LinearInteraction": "smalti.model.interaction",
     "GibbsDesign": "smalti.model.likelihood",
     "gibbs_design": "smalti.model.likelihood",
@@ -37,7 +44,10 @@ _LAZY = {
 }
 
 __all__ = [
+    "Const",
     "GibbsDesign",
+    "GibbsModel",
+    "GroundMarkIntensity",
     "HardCore",
     "HomogeneousIntensity",
     "Intensity",
@@ -45,7 +55,9 @@ __all__ = [
     "NeighbourSums",
     "Quadrature",
     "RadialBasis",
+    "Region",
     "Saturation",
+    "Term",
     "birth_death",
     "fit",
     "gibbs_design",

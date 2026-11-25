@@ -88,6 +88,17 @@ class Domain:
         object.__setattr__(self, "origin", origin)
         object.__setattr__(self, "names", MappingProxyType(names))
 
+    def __reduce__(self):
+        """Pickle support: ``names`` is a read-only mapping proxy, which cannot be
+        pickled itself; it is stored as a plain dict and wrapped again by
+        ``__post_init__`` on load."""
+        return (type(self), (self.labels, self.px_um, self.origin, dict(self.names), self.name))
+
+    def __deepcopy__(self, memo: dict) -> Domain:
+        """The domain itself: it is immutable, so a deep copy (e.g. of a model
+        holding it) can share it instead of copying the raster."""
+        return self
+
     # ------------------------------------------------------------------
     # Constructors
 

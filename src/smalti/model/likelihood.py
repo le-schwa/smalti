@@ -20,7 +20,9 @@ evaluates the PNLL for a model; `saturation_report` shows how much a
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
@@ -81,6 +83,18 @@ class GibbsDesign:
         (T,) int64 block index of every type, in ``[0, B)``.
     hc_penalty : float, optional
         Penalty per excluding neighbour, finite and > 0.
+    inputs_pts : mapping of str to Tensor, optional
+        Per-location inputs of a trainable intensity
+        (`GroundMarkIntensity.inputs`) at the scored points, each with first
+        axis n: always ``"region"`` (int64, >= 0), plus what its terms read.
+        Integer inputs are stored as int64, floating ones as float64 (finite),
+        bool as bool.
+    inputs_quad : mapping of str to Tensor, optional
+        The same at the nodes, first axis M, with the same names. Both input
+        fields are either given or None; with them a `GibbsModel` evaluates
+        its trainable intensity on every call, while ``log_lam_pts`` /
+        ``log_lam_quad`` keep the intensity at its initial parameters for a
+        bare interaction.
 
     Raises
     ------
@@ -107,6 +121,8 @@ class GibbsDesign:
     hc_quad: Tensor | None = None  # (M, B) float32
     type_block: Tensor | None = None  # (T,) int64
     hc_penalty: float | None = None
+    inputs_pts: Mapping[str, Tensor] | None = None  # name -> (n, ...)
+    inputs_quad: Mapping[str, Tensor] | None = None  # name -> (M, ...)
 
     def __post_init__(self) -> None:
         vocab = _normalise_vocab(self.vocab)
@@ -174,6 +190,7 @@ class GibbsDesign:
             raise ValueError(f"offset must be finite, got {self.offset!r}")
 
         hc = self._check_hard_core(n, m, t_types)
+        hc.update(self._check_inputs(n, m))
 
         for name, value in (
             *hc.items(),
@@ -227,6 +244,43 @@ class GibbsDesign:
             "hc_penalty": penalty,
         }
 
+    def _check_inputs(self, n: int, m: int) -> dict:
+        if self.inputs_pts is None and self.inputs_quad is None:
+            return {}
+        if self.inputs_pts is None or self.inputs_quad is None:
+            raise ValueError("inputs_pts and inputs_quad must be both given or both None")
+        if set(self.inputs_pts) != set(self.inputs_quad):
+            raise ValueError(
+                f"inputs_pts and inputs_quad must have the same names, got "
+                f"{sorted(self.inputs_pts)} and {sorted(self.inputs_quad)}"
+            )
+        if "region" not in self.inputs_pts:
+            raise ValueError("the intensity inputs must contain 'region'")
+        out = {}
+        for what, n_loc in (("inputs_pts", n), ("inputs_quad", m)):
+            checked = {}
+            for name, value in getattr(self, what).items():
+                value = _input_tensor(value)
+                if value.ndim == 0 or value.shape[0] != n_loc:
+                    raise ValueError(
+                        f"{what}[{name!r}] must have first axis {n_loc}, got {tuple(value.shape)}"
+                    )
+                if value.is_floating_point() and not torch.isfinite(value).all():
+                    raise ValueError(f"{what}[{name!r}] contains non-finite values")
+                checked[name] = value
+            region = checked["region"]
+            if region.dtype != torch.int64 or region.ndim != 1:
+                raise ValueError(f"{what}['region'] must be (n,) integer region indices")
+            if region.numel() and region.min() < 0:
+                raise ValueError(f"{what}['region'] must be >= 0")
+            out[what] = MappingProxyType(checked)
+        return out
+
+    @property
+    def has_intensity_inputs(self) -> bool:
+        """Whether the design carries the inputs of a trainable `GroundMarkIntensity`."""
+        return self.inputs_pts is not None
+
     @property
     def has_hard_core(self) -> bool:
         """Whether the design carries a hard core."""
@@ -265,6 +319,8 @@ class GibbsDesign:
         )
         if self.has_hard_core:
             tensors += (self.hc_pts, self.hc_quad, self.type_block)
+        if self.has_intensity_inputs:
+            tensors += (*self.inputs_pts.values(), *self.inputs_quad.values())
         mb = sum(t.numel() * t.element_size() for t in tensors) / 1e6
         hc = f"hard core (penalty {self.hc_penalty:g})" if self.has_hard_core else "no hard core"
         return (
@@ -300,7 +356,11 @@ def gibbs_design(
     basis : RadialBasis
         Radial basis of the interaction.
     intensity : Intensity
-        Fixed first-order intensity, fitted on the fit part.
+        First-order intensity, fitted on the fit part. A fixed one is stored
+        as ``log_lam_*``. A `GroundMarkIntensity` is stored as well, at its
+        current parameters, and its `GroundMarkIntensity.inputs` at every
+        point and node are added for a `GibbsModel` that trains it; then
+        ``domain`` is required.
     offset : float
         Log-intensity offset of the scored part, ``Split.offset(name)``; 0 for
         the fit part.
@@ -309,8 +369,9 @@ def gibbs_design(
         True exactly when ``points is conditioning`` (a point is not its own
         neighbour); val or test against fit keep pairs at distance 0.
     domain : Domain, optional
-        If given, check with `smalti.pp.support_mask` that every scored point
-        lies in the support of its block.
+        Required with a `GroundMarkIntensity`. If given, check with
+        `smalti.pp.support_mask` that every scored point lies in the support
+        of its block.
     support : mapping of str to str or sequence of str, optional
         The support used for ``quad``; only used with ``domain``.
     hard_core : HardCore, optional
@@ -345,6 +406,11 @@ def gibbs_design(
     """
     if not (points.vocab == conditioning.vocab == tuple(intensity.vocab)):
         raise ValueError("points, conditioning and intensity must have the same vocab")
+    from smalti.model.ground_mark import GroundMarkIntensity
+
+    ground_mark = isinstance(intensity, GroundMarkIntensity)
+    if ground_mark and domain is None:
+        raise ValueError("domain is required with a GroundMarkIntensity")
     if domain is not None:
         _check_points_in_support(points, domain, support)
     if exclude_zero is None:
@@ -355,6 +421,9 @@ def gibbs_design(
     nb_quad = neighbour_sums(quad.xy, conditioning, basis)
     log_lam_pts = intensity.log_lambda(points.xy)[np.arange(points.n), points.mark]
     log_lam_quad = np.array(intensity.log_lambda(quad.xy), dtype=np.float32)
+    inputs = {}
+    if ground_mark:
+        inputs = _intensity_inputs(intensity, domain, points, quad, type_support)
     hc = {}
     if hard_core is not None:
         too_wide = {b: r for b, r in hard_core.r0.items() if r >= basis.r_max}
@@ -384,6 +453,7 @@ def gibbs_design(
         weight=quad.weight,
         offset=offset,
         **hc,
+        **inputs,
     )
 
 
@@ -401,8 +471,13 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
     ----------
     model : nn.Module
         Interaction with a ``vocab`` and ``model(n) -> S`` for (m, K, T)
-        neighbour sums, e.g. `LinearInteraction`. The neighbour sums are cast
-        to the dtype of its parameters (a no-op for float32).
+        neighbour sums, e.g. `LinearInteraction`, which uses the design's
+        fixed log lambda. Or a `GibbsModel`: with a `GroundMarkIntensity` its
+        log lambda at the points and nodes is evaluated on every call, so the
+        gradient reaches the intensity parameters (the design must carry its
+        inputs); with a fixed intensity the design's log lambda is used.
+        The neighbour sums are cast to the dtype of the interaction's
+        parameters (a no-op for float32).
     design : GibbsDesign
         The scored part.
 
@@ -414,18 +489,28 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
     Raises
     ------
     ValueError
-        If the vocabularies of ``model`` and ``design`` differ.
+        If the vocabularies of ``model`` and ``design`` differ, or a trainable
+        intensity meets a design without intensity inputs.
+
+    Notes
+    -----
+    The penalties of the model (`GibbsModel.penalty`) are not included; fit
+    with ``pseudo_nll(model, design) + model.penalty()``.
     """
     if tuple(model.vocab) != design.vocab:
         raise ValueError("model and design must have the same vocab")
-    dtype = next(model.parameters()).dtype
+    interaction, intensity = _unwrap(model)
+    dtype = next(interaction.parameters()).dtype
     t_types = design.n_types
 
     s_pts_all = _scatter(
-        model(design.nb_pts_values.to(dtype)), design.nb_pts_active, design.n_points, t_types
+        interaction(design.nb_pts_values.to(dtype)), design.nb_pts_active, design.n_points, t_types
     )
     s_quad = _scatter(
-        model(design.nb_quad_values.to(dtype)), design.nb_quad_active, design.n_nodes, t_types
+        interaction(design.nb_quad_values.to(dtype)),
+        design.nb_quad_active,
+        design.n_nodes,
+        t_types,
     )
     if design.has_hard_core:  # after the model: a bound on S never caps the exclusion
         pen = design.hc_penalty
@@ -433,8 +518,20 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
         s_quad = s_quad - pen * design.hc_quad[:, design.type_block].to(dtype)
     s_pts = s_pts_all.gather(1, design.mark[:, None]).squeeze(1)
 
-    point_term = (design.log_lam_pts.to(dtype) + design.offset + s_pts).double().sum()
-    exponent = torch.clamp(design.log_lam_quad.to(dtype) + design.offset + s_quad, max=EXP_CLIP)
+    if intensity is None:  # fixed log lambda from the design
+        log_lam_pts = design.log_lam_pts.to(dtype)
+        log_lam_quad = design.log_lam_quad.to(dtype)
+    else:  # trainable, float64; -inf outside the allowed types, masked below
+        if not design.has_intensity_inputs:
+            raise ValueError(
+                "the design has no intensity inputs; build it with gibbs_design and the "
+                "GroundMarkIntensity of the model (domain is required)"
+            )
+        log_lam_pts = intensity.log_lambda_inputs(design.inputs_pts)
+        log_lam_pts = log_lam_pts.gather(1, design.mark[:, None]).squeeze(1)
+        log_lam_quad = intensity.log_lambda_inputs(design.inputs_quad)
+    point_term = (log_lam_pts + design.offset + s_pts).double().sum()
+    exponent = torch.clamp(log_lam_quad + design.offset + s_quad, max=EXP_CLIP)
     # outside the support the node contributes nothing; `where` before `exp` also
     # keeps non-finite log lambda there out of the value and the gradient
     exponent = torch.where(design.support, exponent.double(), -torch.inf)
@@ -455,7 +552,8 @@ def saturation_report(model: nn.Module, design: GibbsDesign, *, tol: float = 0.0
     ----------
     model : nn.Module
         Interaction with a ``vocab``, ``raw(n)`` (the unsaturated ``S``) and
-        ``saturation`` (None or a `Saturation`), e.g. `LinearInteraction`.
+        ``saturation`` (None or a `Saturation`), e.g. `LinearInteraction`, or
+        a `GibbsModel` (its interaction is described).
     design : GibbsDesign
         The locations to describe.
     tol : float
@@ -482,6 +580,7 @@ def saturation_report(model: nn.Module, design: GibbsDesign, *, tol: float = 0.0
         If the vocabularies of ``model`` and ``design`` differ, or ``tol`` is
         not in [0, 1).
     """
+    model = _unwrap(model)[0]
     if not callable(getattr(model, "raw", None)):
         raise TypeError(
             f"{type(model).__name__} has no raw method; saturation_report needs the "
@@ -536,6 +635,43 @@ def _tensor(x, dtype: torch.dtype) -> Tensor:
     if isinstance(x, Tensor):
         return x.detach().to(device="cpu", dtype=dtype).clone()
     return torch.tensor(np.asarray(x), dtype=dtype)
+
+
+def _unwrap(model: nn.Module) -> tuple[nn.Module, nn.Module | None]:
+    """``(interaction, trainable intensity or None)`` of a model."""
+    from smalti.model.ground_mark import GibbsModel
+
+    if not isinstance(model, GibbsModel):
+        return model, None
+    return model.interaction, (model.intensity if model.trainable_intensity else None)
+
+
+def _intensity_inputs(intensity, domain, points, quad, type_support) -> dict:
+    """Inputs of the intensity at the points and nodes; checks it against the design."""
+    if tuple(domain.compartments) != intensity.regions:
+        raise ValueError(
+            f"domain compartments {list(domain.compartments)} differ from the regions "
+            f"{list(intensity.regions)} of the intensity"
+        )
+    inputs_pts = intensity.inputs(points.xy)
+    inputs_quad = intensity.inputs(quad.xy)
+    region_pts, region_quad = inputs_pts["region"], inputs_quad["region"]
+    if (region_pts < 0).any() or (region_quad < 0).any():
+        raise ValueError("scored points or nodes lie outside every compartment")
+    if not np.array_equal(intensity.allowed[region_quad], type_support):
+        raise ValueError(
+            "the allowed types of the intensity differ from the support of the quadrature; "
+            "build both with the same support"
+        )
+    return {"inputs_pts": inputs_pts, "inputs_quad": inputs_quad}
+
+
+def _input_tensor(x) -> Tensor:
+    """A CPU copy of one input: int64 for integers, float64 for floats, bool kept."""
+    t = x.detach().cpu() if isinstance(x, Tensor) else torch.as_tensor(np.asarray(x))
+    if t.dtype == torch.bool:
+        return t.clone()
+    return t.to(torch.float64 if t.is_floating_point() else torch.int64).clone()
 
 
 def _scatter(values: Tensor, active: Tensor, n_locations: int, n_types: int) -> Tensor:

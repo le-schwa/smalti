@@ -1,4 +1,4 @@
-"""Fixed first-order intensity: the offset of the pseudolikelihood.
+"""First-order intensity: the offset of the pseudolikelihood.
 
 The conditional intensity of a marked Gibbs process is factored as
 ``lambda*(u, c) = lambda_c(u) * exp(S(u, c))``. The intensity ``lambda_c(u)``
@@ -6,6 +6,11 @@ enters the pseudolikelihood as a fixed input (an offset); only the
 interaction ``S`` is estimated there. Every intensity implements the
 `Intensity` protocol: a type vocabulary and ``log lambda_c`` at given
 locations.
+
+`HomogeneousIntensity` is fixed. The trainable `GroundMarkIntensity` (ground
+intensity × mark distribution, fitted jointly with the interaction by a
+`GibbsModel`) lives in `smalti.model.ground_mark`, since it needs torch, and
+is exported lazily from `smalti.model`.
 """
 
 from __future__ import annotations

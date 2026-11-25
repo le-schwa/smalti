@@ -162,7 +162,13 @@ def test_poisson_limit(fit, quad):
     means = []
     for seed in range(8):
         _, trace = birth_death(
-            m, intensity(0.01), quad, fit, n_sweeps=80, burn_in=20, rng=np.random.default_rng(seed)
+            m,
+            quad,
+            fit,
+            intensity=intensity(0.01),
+            n_sweeps=80,
+            burn_in=20,
+            rng=np.random.default_rng(seed),
         )
         means.append(trace.n[trace.sweep >= 20].mean())
     z = trace.attrs["Z"]
@@ -177,9 +183,9 @@ def test_poisson_limit(fit, quad):
 def test_hard_core_only(fit, quad):
     out, trace = birth_death(
         model(fill=0.0),
-        intensity(0.05),
         quad,
         fit,
+        intensity=intensity(0.05),
         hard_core=HardCore({"cell": 8.0}),
         n_sweeps=40,
         burn_in=20,
@@ -212,14 +218,19 @@ def test_hard_core_only(fit, quad):
 def test_attraction_diverges_without_saturation(fit, quad):
     kwargs = {"n_sweeps": 60, "burn_in": 0, "stop_if_n_exceeds": 600}
     _, trace = birth_death(
-        model(fill=1.0), intensity(0.002), quad, fit, rng=np.random.default_rng(0), **kwargs
+        model(fill=1.0),
+        quad,
+        fit,
+        intensity=intensity(0.002),
+        rng=np.random.default_rng(0),
+        **kwargs,
     )
     assert trace.diverged.all() and trace.n.iloc[-1] > 600 and trace.sweep.iloc[-1] < 59
     _, trace = birth_death(
         model(fill=1.0, saturation=Saturation(3.0)),
-        intensity(0.002),
         quad,
         fit,
+        intensity=intensity(0.002),
         rng=np.random.default_rng(0),
         **kwargs,
     )
@@ -232,8 +243,12 @@ def test_attraction_diverges_without_saturation(fit, quad):
 def test_reproducible(fit, quad):
     kwargs = {"hard_core": HC, "n_sweeps": 15, "burn_in": 5}
     m = model(scale=0.5, saturation=Saturation(3.0))
-    a, ta = birth_death(m, intensity(0.01), quad, fit, rng=np.random.default_rng(7), **kwargs)
-    b, tb = birth_death(m, intensity(0.01), quad, fit, rng=np.random.default_rng(7), **kwargs)
+    a, ta = birth_death(
+        m, quad, fit, intensity=intensity(0.01), rng=np.random.default_rng(7), **kwargs
+    )
+    b, tb = birth_death(
+        m, quad, fit, intensity=intensity(0.01), rng=np.random.default_rng(7), **kwargs
+    )
     np.testing.assert_array_equal(a.xy, b.xy)
     np.testing.assert_array_equal(a.mark, b.mark)
     assert ta.equals(tb)
@@ -275,9 +290,9 @@ def test_switch_without_effect(fit, quad, resample, saturation):
     runs = [
         birth_death(
             m,
-            intensity(0.01),
             quad,
             fit,
+            intensity=intensity(0.01),
             resample=resample,
             hard_core=HC,
             saturate_frozen_separately=flag,
@@ -294,9 +309,9 @@ def test_switch_without_effect(fit, quad, resample, saturation):
 def test_conditional_chain_keeps_frozen_blocks_out(fit, quad):
     out, trace = birth_death(
         model(fill=0.0),
-        intensity(0.01),
         quad,
         fit,
+        intensity=intensity(0.01),
         resample=["cell"],
         n_sweeps=10,
         burn_in=0,
@@ -313,17 +328,17 @@ def test_errors(fit, quad):
     m, lam, rng = model(), intensity(0.01), np.random.default_rng(0)
     with pytest.raises(ValueError, match="same vocab"):
         other = HomogeneousIntensity(VOCAB[:3], np.zeros(3))
-        birth_death(m, other, quad, fit, rng=rng)
+        birth_death(m, quad, fit, intensity=other, rng=rng)
     with pytest.raises(ValueError, match="unknown blocks"):
-        birth_death(m, lam, quad, fit, resample=["host"], rng=rng)
+        birth_death(m, quad, fit, intensity=lam, resample=["host"], rng=rng)
     with pytest.raises(ValueError, match="selects no blocks"):
-        birth_death(m, lam, quad, fit, resample=[], rng=rng)
+        birth_death(m, quad, fit, intensity=lam, resample=[], rng=rng)
     with pytest.raises(ValueError, match="burn_in"):
-        birth_death(m, lam, quad, fit, n_sweeps=10, burn_in=10, rng=rng)
+        birth_death(m, quad, fit, intensity=lam, n_sweeps=10, burn_in=10, rng=rng)
     with pytest.raises(ValueError, match="below r_max"):
-        birth_death(m, lam, quad, fit, hard_core=HardCore({"cell": 25.0}), rng=rng)
+        birth_death(m, quad, fit, intensity=lam, hard_core=HardCore({"cell": 25.0}), rng=rng)
     with pytest.raises(ValueError, match="Z must be"):
-        birth_death(m, _NoIntensity(), quad, fit, rng=rng)
+        birth_death(m, quad, fit, intensity=_NoIntensity(), rng=rng)
 
 
 class _NoIntensity:

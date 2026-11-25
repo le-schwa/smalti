@@ -188,7 +188,8 @@ def quadrature(
         raise ValueError(f"spacing_um must be finite and > 0, got {spacing_um!r}")
     if spacing_um < domain.px_um:
         warnings.warn(
-            f"spacing_um={spacing_um:g} µm is finer than the domain raster ({domain.px_um:g} µm); "
+            f"spacing_um={spacing_um:g} µm is finer than the domain raster "
+            f"({domain.px_um:g} µm); "
             "neighbouring nodes share a pixel's label",
             UserWarning,
             stacklevel=2,

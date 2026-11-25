@@ -75,10 +75,10 @@ _SAT_NONE, _SAT_SOFT, _SAT_HARD = 0, 1, 2
 
 def birth_death(
     model: nn.Module,
-    intensity: Intensity,
     quad: Quadrature,
     pattern: PointPattern,
     *,
+    intensity: Intensity | None = None,
     resample: Sequence[str] | None = None,
     hard_core: HardCore | None = None,
     saturate_frozen_separately: bool = False,
@@ -94,14 +94,18 @@ def birth_death(
     ----------
     model : nn.Module
         Interaction with ``vocab``, ``basis``, ``theta()``, ``raw(n)`` and
-        ``saturation``, e.g. `LinearInteraction`.
-    intensity : Intensity
-        Fixed first-order intensity, read at the quadrature nodes.
+        ``saturation``, e.g. `LinearInteraction`; or a `GibbsModel`, whose
+        interaction is used and whose intensity is the default for
+        ``intensity``.
     quad : Quadrature
         Nodes for the birth proposal and the frozen field.
     pattern : PointPattern
         The conditioning pattern (the fit part): gives the vocabulary and, in
         a conditional chain, the frozen points.
+    intensity : Intensity, optional
+        First-order intensity, read at the quadrature nodes (e.g. a
+        `HomogeneousIntensity` or a fitted `GroundMarkIntensity`). Defaults
+        to the intensity of a `GibbsModel`; required otherwise.
     resample : sequence of str, optional
         Blocks to simulate. None (default) simulates all blocks of
         ``pattern`` (joint chain); otherwise the points of all other blocks
@@ -145,11 +149,22 @@ def birth_death(
         not below ``r_max``, ``Z <= 0``, or ``burn_in`` leaves no recorded
         sweep.
 
+    TypeError
+        If ``intensity`` is missing and ``model`` is not a `GibbsModel`.
+
     Notes
     -----
     Read the trace before the pattern: ``n`` should reach a plateau,
     ``n_violations`` must be 0 and ``diverged`` False.
     """
+    from smalti.model.ground_mark import GibbsModel
+
+    if isinstance(model, GibbsModel):
+        if intensity is None:
+            intensity = model.intensity
+        model = model.interaction
+    if intensity is None:
+        raise TypeError("birth_death needs an intensity unless model is a GibbsModel")
     chain = _Chain(
         model,
         intensity,
