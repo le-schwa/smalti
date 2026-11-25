@@ -1,8 +1,9 @@
 """Model building blocks: radial basis, neighbour sums, quadrature, intensity,
-interaction, saturation, hard core, pseudolikelihood and fitting.
+interaction, saturation, hard core, pseudolikelihood, fitting and simulation.
 
 The torch-based names (`LinearInteraction`, `Saturation`, `saturate`,
-`GibbsDesign`, `gibbs_design`, `pseudo_nll`, `saturation_report`, `fit`) are imported on first access (PEP 562), so ``import smalti``
+`GibbsDesign`, `gibbs_design`, `pseudo_nll`, `saturation_report`, `fit`,
+`birth_death`) are imported on first access (PEP 562), so ``import smalti``
 does not load torch.
 """
 
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from smalti.model.interaction import LinearInteraction
     from smalti.model.likelihood import GibbsDesign, gibbs_design, pseudo_nll, saturation_report
     from smalti.model.saturation import Saturation, saturate
+    from smalti.model.simulate import birth_death
     from smalti.model.training import fit
 
 _LAZY = {
@@ -31,6 +33,7 @@ _LAZY = {
     "Saturation": "smalti.model.saturation",
     "saturate": "smalti.model.saturation",
     "fit": "smalti.model.training",
+    "birth_death": "smalti.model.simulate",
 }
 
 __all__ = [
@@ -43,6 +46,7 @@ __all__ = [
     "Quadrature",
     "RadialBasis",
     "Saturation",
+    "birth_death",
     "fit",
     "gibbs_design",
     "neighbour_sums",

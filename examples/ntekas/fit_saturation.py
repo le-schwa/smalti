@@ -4,7 +4,9 @@ Same setup as ``fit_hardcore.py`` (hard core of 8.4 µm for cells, homogeneous
 intensity, same split, learning rate, epochs and seed); the second fit bounds
 the interaction sum with ``Saturation(3.0, "soft")``, as the reference fit
 nb68. Prints the PNLL of both fits and `saturation_report` on the fit design,
-and writes ``examples/ntekas/out/fit_saturation_profiles.png``:
+and writes ``examples/ntekas/out/fit_saturation_profiles.png`` and the
+saturated model's state dict ``out/model_saturation.pt`` (read by
+``simulate.py``):
 
     uv run python examples/ntekas/fit_saturation.py
 """
@@ -114,6 +116,9 @@ for label, sat in variants.items():
     best[label] = int(trace.epoch[trace.best].item())
     print(f"fit {t_fit:.1f} s, best epoch {best[label]}")
     models[label] = model
+
+OUT.mkdir(exist_ok=True)
+torch.save(models["with saturation"].state_dict(), OUT / "model_saturation.pt")  # for simulate.py
 
 table = pd.DataFrame(rows)
 table.index.name = "part"
