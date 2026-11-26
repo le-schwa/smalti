@@ -14,6 +14,11 @@ dependencies = [
     "torch>=2.15.0",
 ]
 
+[project.optional-dependencies]
+expression = [
+    "scanpy>=1.11.5",
+]
+
 [build-system]
 requires = ["uv_build>=0.11.27,<0.12.0"]
 build-backend = "uv_build"
