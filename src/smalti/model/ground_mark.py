@@ -11,10 +11,12 @@ distribution over the types, both with fixed offsets and zero-initialised
 trainable parts, so that a fresh model is exactly the homogeneous intensity.
 
 The trainable parts are a sum of `Term` modules. A term reads named
-per-location inputs (the region index, later e.g. a depth or covariate
-columns), returns its contribution ``(g, m)`` and may carry a `Term.penalty`
-(e.g. a smoothness or KL term of a latent field). Built in are `Const` and
-`Region`; new features are new terms, without changes to the likelihood.
+per-location inputs (the region index, a node index, ...), returns its
+contribution ``(g, m)`` and may carry a `Term.penalty` (a regulariser of its
+parameters) and named `Term.loss_terms` (losses that need the data of one
+evaluation, e.g. the reconstruction and KL terms of a latent field). Built in
+are `Const` and `Region`; `smalti.model.latent.Latent` is a latent field. New
+features are new terms, without changes to the likelihood.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import numpy as np
 import torch
@@ -98,6 +101,15 @@ class Term(nn.Module):
     penalty() -> Tensor, optional
         A 0-dim float64 loss added by the caller (`GibbsModel.penalty`); 0
         by default.
+    loss_terms(log_lam_quad, support) -> dict of str to Tensor, optional
+        Named 0-dim losses of one evaluation, called by
+        `smalti.model.likelihood.loss_terms` right after the forward call
+        whose ``log lambda`` at the nodes it receives; none by default.
+        Their weights are `loss_weights` (1 for a name not listed).
+    check_quadrature(quad), optional
+        Raise ValueError if the term cannot be used with the quadrature of a
+        design; called by `gibbs_design`. Accepts every quadrature by
+        default.
 
     Parameters should be float64: they are indexed per point and node, and
     the backward pass sums ~1e5 contributions onto few parameters, which in
@@ -105,6 +117,7 @@ class Term(nn.Module):
     """
 
     inputs: tuple[str, ...] = ()
+    loss_weights: Mapping[str, float] = MappingProxyType({})
 
     def __init__(self) -> None:
         super().__init__()
@@ -150,6 +163,13 @@ class Term(nn.Module):
     def penalty(self) -> Tensor:
         """0-dim float64 penalty; 0 by default."""
         return _zero()
+
+    def loss_terms(self, log_lam_quad: Tensor, support: Tensor) -> dict[str, Tensor]:
+        """Named losses of the last evaluation; none by default."""
+        return {}
+
+    def check_quadrature(self, quad: Quadrature) -> None:
+        """Raise ValueError if the term cannot be used with ``quad``; accepts any by default."""
 
     def extra_repr(self) -> str:
         return "" if self.is_bound else "unbound"
@@ -474,15 +494,29 @@ class GroundMarkIntensity(nn.Module):
     def log_lambda(self, xy: np.ndarray) -> np.ndarray:
         """(n, T) float64 ``log lambda_c(u)``, the `Intensity` protocol; no gradient.
 
-        ``log_lambda_inputs(inputs(xy))``; rows outside every compartment are
-        ``-inf``.
+        ``log_lambda_inputs(inputs(xy))`` in eval mode (a latent field at its
+        posterior mean, whatever the module's mode); rows outside every
+        compartment are ``-inf``.
         """
         inputs = self.inputs(xy)
         inside = inputs["region"] >= 0
         out = np.full((len(inside), len(self.vocab)), -np.inf)
         if inside.any():
             sub = {k: v[inside] for k, v in inputs.items()}
-            out[inside] = self.log_lambda_inputs(sub).cpu().numpy()
+            was_training = self.training
+            self.eval()
+            try:
+                out[inside] = self.log_lambda_inputs(sub).cpu().numpy()
+            finally:
+                self.train(was_training)
+        return out
+
+    @property
+    def loss_weights(self) -> dict[str, float]:
+        """Weights of the named loss terms of all terms."""
+        out: dict[str, float] = {}
+        for term in self.terms:
+            out.update(term.loss_weights)
         return out
 
     def penalty(self) -> Tensor:
@@ -509,7 +543,10 @@ class GibbsModel(nn.Module):
     Fit with ``loss = pseudo_nll(model, design) + model.penalty()``:
     `pseudo_nll` is the data term only, and `penalty` collects the
     regularisers of the interaction and the intensity terms (0 for every
-    built-in part, so adding it changes nothing today).
+    built-in part, so adding it changes nothing today). With terms that have
+    `Term.loss_terms` (a latent field), use
+    `smalti.model.likelihood.loss_terms` and `fit` with ``weights =
+    model.loss_weights``.
 
     Parameters
     ----------
@@ -549,6 +586,11 @@ class GibbsModel(nn.Module):
     def forward(self, n: Tensor) -> Tensor:
         """The interaction ``S`` for (m, K, T) neighbour sums."""
         return self.interaction(n)
+
+    @property
+    def loss_weights(self) -> dict[str, float]:
+        """Weights of the named loss terms of the intensity terms; empty for a fixed intensity."""
+        return dict(getattr(self.intensity, "loss_weights", {}))
 
     def penalty(self) -> Tensor:
         """0-dim float64 penalty of the interaction plus that of the intensity."""

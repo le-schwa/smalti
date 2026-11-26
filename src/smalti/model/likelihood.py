@@ -13,8 +13,9 @@ sums in ``S`` always run over the fit part (the conditioning), whichever part
 is scored. With a `HardCore`, ``S`` also gets ``-penalty * h_b(u)`` for the
 types of block ``b``, added after the interaction. `gibbs_design` precomputes
 everything that does not depend on the interaction parameters; `pseudo_nll`
-evaluates the PNLL for a model; `saturation_report` shows how much a
-`Saturation` of ``S`` binds on a design.
+evaluates the PNLL for a model; `loss_terms` adds the named losses of the
+intensity terms (a latent field) from the same evaluation;
+`saturation_report` shows how much a `Saturation` of ``S`` binds on a design.
 """
 
 from __future__ import annotations
@@ -90,8 +91,9 @@ class GibbsDesign:
         Integer inputs are stored as int64, floating ones as float64 (finite),
         bool as bool.
     inputs_quad : mapping of str to Tensor, optional
-        The same at the nodes, first axis M, with the same names. Both input
-        fields are either given or None; with them a `GibbsModel` evaluates
+        The same at the nodes, first axis M, with the same names, dtypes and
+        trailing shapes (the two are evaluated together, concatenated along
+        the first axis). Both input fields are either given or None; with them a `GibbsModel` evaluates
         its trainable intensity on every call, while ``log_lam_pts`` /
         ``log_lam_quad`` keep the intensity at its initial parameters for a
         bare interaction.
@@ -274,6 +276,14 @@ class GibbsDesign:
             if region.numel() and region.min() < 0:
                 raise ValueError(f"{what}['region'] must be >= 0")
             out[what] = MappingProxyType(checked)
+        for name, pts in out["inputs_pts"].items():
+            quad = out["inputs_quad"][name]
+            if pts.dtype != quad.dtype or pts.shape[1:] != quad.shape[1:]:
+                raise ValueError(
+                    f"inputs_pts[{name!r}] and inputs_quad[{name!r}] differ in dtype or "
+                    f"trailing shape ({pts.dtype}, {tuple(pts.shape[1:])} and {quad.dtype}, "
+                    f"{tuple(quad.shape[1:])})"
+                )
         return out
 
     @property
@@ -496,7 +506,64 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
     -----
     The penalties of the model (`GibbsModel.penalty`) are not included; fit
     with ``pseudo_nll(model, design) + model.penalty()``.
+
+    A trainable intensity is evaluated once per call, on the points and the
+    nodes together (their inputs concatenated), and the result is split. A
+    term that draws a random field (a `Latent` in training mode) therefore
+    gives points and nodes the same draw.
     """
+    return _pnll(model, design)[0]
+
+
+def loss_terms(model: nn.Module, design: GibbsDesign) -> dict[str, Tensor]:
+    """The PNLL and the named loss terms of the intensity, from one evaluation.
+
+    ``"pnll"`` is `pseudo_nll`; every intensity term adds its
+    `Term.loss_terms`, computed on the same evaluation (the same draw of a
+    latent field and the ``log lambda`` at the nodes of that draw);
+    ``"penalty"`` is `GibbsModel.penalty` when it depends on parameters.
+    Combine them with `smalti.model.training.fit` and ``weights =
+    model.loss_weights``.
+
+    Parameters
+    ----------
+    model : nn.Module
+        A `GibbsModel` with a trainable intensity, or any model `pseudo_nll`
+        accepts (then only ``"pnll"`` and possibly ``"penalty"``).
+    design : GibbsDesign
+        The scored part.
+
+    Returns
+    -------
+    dict of str to Tensor
+        0-dim tensors, unweighted; ``"pnll"`` first.
+
+    Raises
+    ------
+    ValueError
+        As `pseudo_nll`, or if two terms return the same name.
+    """
+    value, log_lam_quad = _pnll(model, design)
+    out = {"pnll": value}
+    _, intensity = _unwrap(model)
+    if intensity is not None:
+        for term in intensity.terms:
+            for name, loss in term.loss_terms(log_lam_quad, design.support).items():
+                if name in out:
+                    raise ValueError(f"loss term {name!r} is returned twice")
+                out[name] = loss
+    penalty = getattr(model, "penalty", None)
+    if callable(penalty):
+        p = penalty()
+        if isinstance(p, Tensor) and p.requires_grad:
+            if "penalty" in out:
+                raise ValueError("loss term 'penalty' is returned twice")
+            out["penalty"] = p
+    return out
+
+
+def _pnll(model: nn.Module, design: GibbsDesign) -> tuple[Tensor, Tensor]:
+    """``(PNLL, log lambda at the nodes)`` of one evaluation."""
     if tuple(model.vocab) != design.vocab:
         raise ValueError("model and design must have the same vocab")
     interaction, intensity = _unwrap(model)
@@ -527,16 +594,20 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
                 "the design has no intensity inputs; build it with gibbs_design and the "
                 "GroundMarkIntensity of the model (domain is required)"
             )
-        log_lam_pts = intensity.log_lambda_inputs(design.inputs_pts)
-        log_lam_pts = log_lam_pts.gather(1, design.mark[:, None]).squeeze(1)
-        log_lam_quad = intensity.log_lambda_inputs(design.inputs_quad)
+        n = design.n_points
+        both = {
+            k: torch.cat([design.inputs_pts[k], design.inputs_quad[k]]) for k in design.inputs_pts
+        }
+        log_lam = intensity.log_lambda_inputs(both)  # one evaluation, one draw
+        log_lam_pts = log_lam[:n].gather(1, design.mark[:, None]).squeeze(1)
+        log_lam_quad = log_lam[n:]
     point_term = (log_lam_pts + design.offset + s_pts).double().sum()
     exponent = torch.clamp(log_lam_quad + design.offset + s_quad, max=EXP_CLIP)
     # outside the support the node contributes nothing; `where` before `exp` also
     # keeps non-finite log lambda there out of the value and the gradient
     exponent = torch.where(design.support, exponent.double(), -torch.inf)
     integral = design.weight * torch.exp(exponent).sum()
-    return -(point_term - integral) / max(design.n_points, 1)
+    return -(point_term - integral) / max(design.n_points, 1), log_lam_quad
 
 
 @torch.no_grad()
@@ -653,6 +724,8 @@ def _intensity_inputs(intensity, domain, points, quad, type_support) -> dict:
             f"domain compartments {list(domain.compartments)} differ from the regions "
             f"{list(intensity.regions)} of the intensity"
         )
+    for term in intensity.terms:
+        term.check_quadrature(quad)
     inputs_pts = intensity.inputs(points.xy)
     inputs_quad = intensity.inputs(quad.xy)
     region_pts, region_quad = inputs_pts["region"], inputs_quad["region"]
