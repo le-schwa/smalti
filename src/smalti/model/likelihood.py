@@ -14,7 +14,8 @@ is scored. With a `HardCore`, ``S`` also gets ``-penalty * h_b(u)`` for the
 types of block ``b``, added after the interaction. `gibbs_design` precomputes
 everything that does not depend on the interaction parameters; `pseudo_nll`
 evaluates the PNLL for a model; `loss_terms` adds the named losses of the
-intensity terms (a latent field) from the same evaluation;
+intensity terms (a latent field) and the `mass_calibration` of the intensity
+from the same evaluation;
 `saturation_report` shows how much a `Saturation` of ``S`` binds on a design.
 """
 
@@ -520,10 +521,11 @@ def loss_terms(model: nn.Module, design: GibbsDesign) -> dict[str, Tensor]:
 
     ``"pnll"`` is `pseudo_nll`; every intensity term adds its
     `Term.loss_terms`, computed on the same evaluation (the same draw of a
-    latent field and the ``log lambda`` at the nodes of that draw);
-    ``"penalty"`` is `GibbsModel.penalty` when it depends on parameters.
-    Combine them with `smalti.model.training.fit` and ``weights =
-    model.loss_weights``.
+    latent field and the ``log lambda`` at the points and nodes of that
+    draw); ``"calib"`` is the `mass_calibration` of the intensity when its
+    ``calib_weight`` is > 0; ``"penalty"`` is `GibbsModel.penalty` when it
+    depends on parameters. Combine them with `smalti.model.training.fit` and
+    ``weights = model.loss_weights``.
 
     Parameters
     ----------
@@ -531,7 +533,9 @@ def loss_terms(model: nn.Module, design: GibbsDesign) -> dict[str, Tensor]:
         A `GibbsModel` with a trainable intensity, or any model `pseudo_nll`
         accepts (then only ``"pnll"`` and possibly ``"penalty"``).
     design : GibbsDesign
-        The scored part.
+        The scored part, usually the fit part (the loss terms that use the
+        points, a mark cross-entropy or the calibration, take their targets
+        from it).
 
     Returns
     -------
@@ -543,27 +547,95 @@ def loss_terms(model: nn.Module, design: GibbsDesign) -> dict[str, Tensor]:
     ValueError
         As `pseudo_nll`, or if two terms return the same name.
     """
-    value, log_lam_quad = _pnll(model, design)
+    value, log_lam_pts, log_lam_quad = _pnll(model, design)
     out = {"pnll": value}
+
+    def add(name: str, loss: Tensor) -> None:
+        if name in out:
+            raise ValueError(f"loss term {name!r} is returned twice")
+        out[name] = loss
+
     _, intensity = _unwrap(model)
     if intensity is not None:
         for term in intensity.terms:
-            for name, loss in term.loss_terms(log_lam_quad, design.support).items():
-                if name in out:
-                    raise ValueError(f"loss term {name!r} is returned twice")
-                out[name] = loss
+            for name, loss in term.loss_terms(design, log_lam_pts, log_lam_quad).items():
+                add(name, loss)
+        if getattr(intensity, "calib_weight", 0.0) > 0:
+            add("calib", mass_calibration(design, log_lam_quad))
     penalty = getattr(model, "penalty", None)
     if callable(penalty):
         p = penalty()
         if isinstance(p, Tensor) and p.requires_grad:
-            if "penalty" in out:
-                raise ValueError("loss term 'penalty' is returned twice")
-            out["penalty"] = p
+            add("penalty", p)
     return out
 
 
-def _pnll(model: nn.Module, design: GibbsDesign) -> tuple[Tensor, Tensor]:
-    """``(PNLL, log lambda at the nodes)`` of one evaluation."""
+def block_mass(design: GibbsDesign, log_lam_quad: Tensor) -> Tensor:
+    """(B,) integrated first-order intensity of every block, without the interaction.
+
+    ``mass_b = w * sum_j sum_{c in b} support[j, c] * exp(log lambda_c(u_j) + delta)``
+    with the node weight ``w`` and the offset ``delta`` of ``design``: the
+    expected number of points of block ``b`` under the intensity alone (no
+    interaction, no hard core), as the integral term of the PNLL would have
+    it with ``S = 0`` (same clip at ``EXP_CLIP``, same support). Blocks in
+    order of first appearance in the vocabulary. float64.
+    """
+    blocks, type_block = _type_blocks(design.vocab)
+    exponent = torch.clamp(log_lam_quad.double() + design.offset, max=EXP_CLIP)
+    lam = torch.exp(torch.where(design.support, exponent, -torch.inf))
+    per_type = design.weight * lam.sum(0)
+    return per_type.new_zeros(len(blocks)).index_add(0, type_block, per_type)
+
+
+def block_counts(design: GibbsDesign) -> Tensor:
+    """(B,) float64 number of scored points of every block (order of `block_mass`)."""
+    blocks, type_block = _type_blocks(design.vocab)
+    return torch.bincount(type_block[design.mark], minlength=len(blocks)).double()
+
+
+def mass_calibration(design: GibbsDesign, log_lam_quad: Tensor) -> Tensor:
+    """``sum_b (log mass_b - log n_b)^2``: the integrated intensity against the counts.
+
+    The calibration term of the reference (st-analysis, ``sivae_loss`` with
+    ``calib_by_block=True``): `block_mass` (the intensity without the
+    interaction, at the offset of ``design``) against the number of scored
+    points ``n_b`` of each block (`block_counts`). 0 when every block's mass
+    equals its count. The mass is floored at 1e-8 before the log, as in the
+    reference.
+
+    Parameters
+    ----------
+    design : GibbsDesign
+        The fit part: its points are the targets.
+    log_lam_quad : Tensor
+        (M, T) ``log lambda_c`` at the nodes, ``-inf`` outside the support.
+
+    Returns
+    -------
+    Tensor
+        0-dim float64.
+
+    Raises
+    ------
+    ValueError
+        If a block has no scored point (the log ratio is undefined).
+    """
+    counts = block_counts(design)
+    if (counts <= 0).any():
+        blocks, _ = _type_blocks(design.vocab)
+        empty = [b for b, n in zip(blocks, counts.tolist()) if n <= 0]
+        raise ValueError(f"blocks {empty} have no scored points; the calibration is undefined")
+    mass = block_mass(design, log_lam_quad).to(counts.device)
+    gap = torch.log(torch.clamp(mass, min=1e-8)) - torch.log(counts)
+    return (gap**2).sum()
+
+
+def _pnll(model: nn.Module, design: GibbsDesign) -> tuple[Tensor, Tensor | None, Tensor]:
+    """``(PNLL, log lambda (n, T) at the points, log lambda (M, T) at the nodes)``.
+
+    The second entry is None for a fixed intensity (the design stores only
+    the log lambda of the observed types at the points).
+    """
     if tuple(model.vocab) != design.vocab:
         raise ValueError("model and design must have the same vocab")
     interaction, intensity = _unwrap(model)
@@ -586,6 +658,7 @@ def _pnll(model: nn.Module, design: GibbsDesign) -> tuple[Tensor, Tensor]:
     s_pts = s_pts_all.gather(1, design.mark[:, None]).squeeze(1)
 
     if intensity is None:  # fixed log lambda from the design
+        log_lam_pts_all = None
         log_lam_pts = design.log_lam_pts.to(dtype)
         log_lam_quad = design.log_lam_quad.to(dtype)
     else:  # trainable, float64; -inf outside the allowed types, masked below
@@ -599,7 +672,8 @@ def _pnll(model: nn.Module, design: GibbsDesign) -> tuple[Tensor, Tensor]:
             k: torch.cat([design.inputs_pts[k], design.inputs_quad[k]]) for k in design.inputs_pts
         }
         log_lam = intensity.log_lambda_inputs(both)  # one evaluation, one draw
-        log_lam_pts = log_lam[:n].gather(1, design.mark[:, None]).squeeze(1)
+        log_lam_pts_all = log_lam[:n]
+        log_lam_pts = log_lam_pts_all.gather(1, design.mark[:, None]).squeeze(1)
         log_lam_quad = log_lam[n:]
     point_term = (log_lam_pts + design.offset + s_pts).double().sum()
     exponent = torch.clamp(log_lam_quad + design.offset + s_quad, max=EXP_CLIP)
@@ -607,7 +681,8 @@ def _pnll(model: nn.Module, design: GibbsDesign) -> tuple[Tensor, Tensor]:
     # keeps non-finite log lambda there out of the value and the gradient
     exponent = torch.where(design.support, exponent.double(), -torch.inf)
     integral = design.weight * torch.exp(exponent).sum()
-    return -(point_term - integral) / max(design.n_points, 1), log_lam_quad
+    pnll = -(point_term - integral) / max(design.n_points, 1)
+    return pnll, log_lam_pts_all, log_lam_quad
 
 
 @torch.no_grad()
@@ -745,6 +820,15 @@ def _input_tensor(x) -> Tensor:
     if t.dtype == torch.bool:
         return t.clone()
     return t.to(torch.float64 if t.is_floating_point() else torch.int64).clone()
+
+
+def _type_blocks(vocab: Vocab) -> tuple[list[str], Tensor]:
+    """Blocks in order of first appearance and the (T,) int64 block of every type."""
+    blocks: list[str] = []
+    for b, _ in vocab:
+        if b not in blocks:
+            blocks.append(b)
+    return blocks, torch.tensor([blocks.index(b) for b, _ in vocab], dtype=torch.int64)
 
 
 def _scatter(values: Tensor, active: Tensor, n_locations: int, n_types: int) -> Tensor:

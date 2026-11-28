@@ -25,7 +25,14 @@ from smalti.model import (
     pseudo_nll,
     quadrature,
 )
-from smalti.model.latent import SineLayer, dirichlet_energy, grid_adjacency
+from smalti.model.latent import (
+    SineLayer,
+    class_weights,
+    dirichlet_energy,
+    grid_adjacency,
+    mark_cross_entropy,
+)
+from smalti.model.likelihood import block_counts, block_mass, mass_calibration
 from smalti.pp import Covariates
 
 # 10 x 12 raster at 10 µm: tissue (label 1) in columns 0-5, lumen (label 2) in
@@ -378,3 +385,291 @@ def test_torch_save_round_trip(setup, tmp_path):
     np.testing.assert_array_equal(back.intensity.log_lambda(pp.xy), want)
     np.testing.assert_array_equal(fresh.intensity.log_lambda(pp.xy), want)
     assert np.isfinite(want[pp.point_block == pp.blocks.index("cell")]).any()
+
+
+# 10. step 3: private latent columns, mark cross-entropy, mass calibration
+
+FULL = {
+    "private_dims": {"microbe": 2},
+    "private_hidden": (4,),
+    "mark_ce_weight": 20.0,
+}
+
+
+def full_model(dom, pp, quad, cov, *, region=True, calib_weight=1.0, **kw) -> GibbsModel:
+    lat = Latent(cov, **{**SMALL, **FULL, **kw})
+    terms = [Region(), lat] if region else [lat]
+    gm = GroundMarkIntensity.from_pattern(
+        pp, dom, SUPPORT, quad=quad, terms=terms, calib_weight=calib_weight
+    )
+    return GibbsModel(LinearInteraction(pp.vocab, BASIS), gm)
+
+
+def reference_class_weights(y, n_types, block):
+    """``sivae.class_weights`` of the reference, verbatim in numpy."""
+    counts = np.bincount(y, minlength=n_types).astype(float)
+    w = np.zeros(n_types)
+    for b in [block, ~block]:
+        idx = np.flatnonzero(b)
+        c = counts[idx]
+        if not (c > 0).any():
+            continue
+        inv = np.where(c > 0, 1.0 / np.maximum(c, 1.0), 0.0)
+        mean_w = (inv * c).sum() / max(c.sum(), 1.0)
+        w[idx] = inv / max(mean_w, 1e-12)
+    return w
+
+
+@pytest.mark.parametrize("training", [False, True])
+def test_start_identity_with_private_columns_mark_ce_and_calibration(setup, training):
+    dom, pp, quad, cov = setup
+    model = full_model(dom, pp, quad, cov)
+    lat = latent_of(model)
+    for part in (lat.trunk, lat.mu_head, lat.logvar_head, lat.decoder, lat.private_trunks):
+        randomise(part, 3)
+    randomise(lat.mu_heads_priv, 6)
+    randomise(lat.logvar_heads_priv, 7)
+    randomise(lat.ground[:-1], 4)
+    randomise(lat.marks[:-1], 5)
+    randomise(lat.marks_private["microbe"][:-1], 8)
+    reference = make_model(dom, pp, quad, cov, terms=[Region()])
+    d = design(pp, quad, model.intensity, dom)
+    d_ref = design(pp, quad, reference.intensity, dom)
+    model.train(training)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        terms = loss_terms(model, d)
+        want = pseudo_nll(reference, d_ref)
+    assert terms["pnll"].item() == want.item()
+    assert {"mark_ce", "calib"} <= set(terms)
+    assert model.loss_weights["mark_ce"] == 20.0
+    assert model.loss_weights["calib"] == 1.0
+
+
+def test_class_weights_balance_each_block():
+    # types 0, 1 (block 0) and 2, 3, 4 (block 1); type 4 has no points
+    type_block = torch.tensor([0, 0, 1, 1, 1])
+    mark = torch.tensor([0] * 9 + [1] * 1 + [2] * 6 + [3] * 2)
+    w = class_weights(mark, type_block, 5)
+    want = reference_class_weights(mark.numpy(), 5, np.array([True, True, False, False, False]))
+    np.testing.assert_allclose(w.numpy(), want, rtol=1e-12)
+    for b in (0, 1):  # mean 1 over the points of each block
+        in_b = type_block[mark] == b
+        assert w[mark[in_b]].mean().item() == pytest.approx(1.0)
+    assert w[1] > w[0] and w[3] > w[2]  # rare types weigh more
+    assert w[4] == 0
+    # every type of a block carries the same total weight
+    assert (w[0] * 9).item() == pytest.approx((w[1] * 1).item())
+
+
+def test_mark_cross_entropy_by_hand():
+    inf = float("inf")
+    log_lam = torch.tensor(
+        [[0.0, 1.0, -inf], [2.0, 0.5, 1.0], [-inf, -inf, 0.3]], dtype=torch.float64
+    )
+    mark = torch.tensor([1, 2, 2])
+    # by hand: -log softmax over the allowed (finite) entries
+    ce = [
+        -(1.0 - np.log(np.exp(0.0) + np.exp(1.0))),
+        -(1.0 - np.log(np.exp(2.0) + np.exp(0.5) + np.exp(1.0))),
+        0.0,  # the only allowed type
+    ]
+    got = mark_cross_entropy(log_lam, mark)
+    assert got.item() == pytest.approx(np.mean(ce), rel=1e-12)
+    w = torch.tensor([0.5, 2.0, 3.0], dtype=torch.float64)
+    got_w = mark_cross_entropy(log_lam, mark, w)
+    assert got_w.item() == pytest.approx(np.mean(np.array(ce) * [2.0, 3.0, 3.0]), rel=1e-12)
+    log_lam.requires_grad_(True)
+    mark_cross_entropy(log_lam, mark).backward()
+    assert torch.isfinite(log_lam.grad).all()
+
+
+@pytest.mark.parametrize("balanced", [True, False])
+def test_mark_ce_of_the_model_by_hand(setup, balanced):
+    dom, pp, quad, cov = setup
+    model = full_model(dom, pp, quad, cov, class_balanced=balanced)
+    lat = latent_of(model)
+    randomise(lat.marks, 1)
+    randomise(lat.marks_private, 2)
+    d = design(pp, quad, model.intensity, dom)
+    model.eval()  # the posterior mean, so log_lambda below sees the same z
+    with torch.no_grad():
+        got = loss_terms(model, d)["mark_ce"].item()
+    log_lam = model.intensity.log_lambda(pp.xy)
+    finite = np.isfinite(log_lam)
+    shifted = np.where(finite, log_lam, -np.inf)
+    lse = np.log(np.exp(shifted).sum(axis=1))
+    ce = -(log_lam[np.arange(pp.n), pp.mark] - lse)
+    if balanced:
+        is_cell = np.array([b == "cell" for b, _ in pp.vocab])
+        ce = ce * reference_class_weights(pp.mark, len(pp.vocab), is_cell)[pp.mark]
+    assert got == pytest.approx(ce.mean(), rel=1e-10)
+    assert got > 0
+
+
+def test_private_columns_are_private(setup):
+    dom, pp, quad, cov = setup
+    model = full_model(dom, pp, quad, cov)
+    lat = latent_of(model)
+    for net in (lat.ground, lat.marks, lat.marks_private, lat.mu_heads_priv):
+        randomise(net, 9)
+    cell = [c for c, (b, _) in enumerate(pp.vocab) if b == "cell"]
+    microbe = [c for c, (b, _) in enumerate(pp.vocab) if b == "microbe"]
+    private = [lat.private_trunks, lat.mu_heads_priv, lat.logvar_heads_priv]
+
+    def grads_of(cols):
+        lat.zero_grad()
+        mu, _ = lat.encode()
+        lat.mark_logits(mu)[:, cols].pow(2).sum().backward()
+        return [p.grad for net in private for p in net.parameters()]
+
+    assert all(g is None or not g.any() for g in grads_of(cell))
+    assert any(g is not None and g.any() for g in grads_of(microbe))
+
+    # ground and decoder read the shared columns only
+    inputs = model.intensity.inputs(quad.xy)
+    model.eval()
+    node = torch.as_tensor(inputs["node"])
+    with torch.no_grad():
+        g0, m0 = lat({"node": node})
+        z = lat.encode()[0]
+        recon0 = lat.reconstruction(z)
+        randomise(lat.mu_heads_priv, 10)
+        g1, m1 = lat({"node": node})
+        z1 = lat.encode()[0]
+        recon1 = lat.reconstruction(z1)
+    assert lat.posterior_mean().shape[1] == SMALL["latent_dim"] + 2
+    assert not torch.equal(z, z1)
+    assert torch.equal(g0, g1)
+    assert torch.equal(recon0, recon1)
+    assert torch.equal(m0[:, cell], m1[:, cell])
+    assert not torch.equal(m0[:, microbe], m1[:, microbe])
+
+
+def test_private_columns_need_a_known_block(setup):
+    dom, pp, quad, cov = setup
+    with pytest.raises(ValueError, match="integer >= 1"):
+        Latent(cov, private_dims={"microbe": 0})
+    with pytest.raises(ValueError, match=r"blocks \['fungus'\]"):
+        full_model(dom, pp, quad, cov, private_dims={"microbe": 2, "fungus": 1})
+
+
+def test_one_private_block_is_the_reference_split(setup):
+    """One block: SplitMarkNet's layout and seeds (other types seed + 1, block seed + 2)."""
+    dom, pp, quad, cov = setup
+    kw = {**SMALL, "private_dims": {"microbe": 2}, "private_hidden": (4,), "seed": 3}
+    lat = latent_of(make_model(dom, pp, quad, cov, terms=[Latent(cov, **kw)]))
+    microbe = torch.tensor([c for c, (b, _) in enumerate(pp.vocab) if b == "microbe"])
+    width = SMALL["hidden"][-1]
+    n_features = cov.n_channels
+    # the reference: latent_seed, then trunk, mu and logvar heads, private trunk, decoder
+    torch.manual_seed(3)
+    trunk = nn.Sequential(nn.Linear(n_features, width), nn.Tanh(), nn.Linear(width, width))
+    nn.Linear(width, 3), nn.Linear(width, 3)
+    priv = nn.Sequential(nn.Linear(n_features, 4), nn.Tanh(), nn.Linear(4, 4))
+    torch.testing.assert_close(lat.trunk[0].weight, trunk[0].weight.double())
+    torch.testing.assert_close(lat.private_trunks["microbe"][0].weight, priv[0].weight.double())
+    torch.manual_seed(3 + 1)
+    shared = nn.Linear(3, SMALL["mark_hidden"][0])
+    torch.testing.assert_close(lat.marks[0].weight, shared.weight.double())
+    torch.manual_seed(3 + 2)
+    own = nn.Linear(3 + 2, SMALL["mark_hidden"][0])
+    torch.testing.assert_close(lat.marks_private["microbe"][0].weight, own.weight.double())
+    torch.testing.assert_close(lat.private_types_0, microbe)
+    assert lat.marks_private["microbe"][-1].out_features == len(microbe)
+    assert lat.marks[-1].out_features == len(pp.vocab) - len(microbe)
+
+
+def test_several_private_blocks_stay_apart(setup):
+    dom, pp, quad, cov = setup
+    model = full_model(dom, pp, quad, cov, private_dims={"cell": 3, "microbe": 2})
+    lat = latent_of(model)
+    assert lat.posterior_mean().shape[1] == SMALL["latent_dim"] + 5
+    assert lat.shared_types.numel() == 0 and lat.marks is None  # every block has its own net
+    assert lat.marks_private["cell"][0].in_features == SMALL["latent_dim"] + 3
+    assert lat.marks_private["microbe"][0].in_features == SMALL["latent_dim"] + 2
+    randomise(lat.marks_private, 1)
+    randomise(lat.mu_heads_priv, 2)
+    cell = [c for c, (b, _) in enumerate(pp.vocab) if b == "cell"]
+
+    def grads(block):
+        lat.zero_grad()
+        mu, _ = lat.encode()
+        lat.mark_logits(mu)[:, cell].pow(2).sum().backward()
+        nets = (lat.private_trunks[block], lat.mu_heads_priv[block])
+        return [p.grad for net in nets for p in net.parameters()]
+
+    assert any(g is not None and g.any() for g in grads("cell"))
+    assert all(g is None or not g.any() for g in grads("microbe"))
+    d = design(pp, quad, model.intensity, dom)
+    model.train()
+    terms = loss_terms(model, d)
+    assert all(torch.isfinite(v) for v in terms.values())
+
+
+def test_mass_calibration_by_hand(setup):
+    dom, pp, quad, cov = setup
+    model = full_model(dom, pp, quad, cov)
+    offset = float(np.log(0.4))
+    d = gibbs_design(
+        pp, pp, quad, BASIS, model.intensity, offset=offset, domain=dom, support=SUPPORT
+    )
+    support = d.support.numpy()
+    is_cell = np.array([b == "cell" for b, _ in pp.vocab])
+    counts = np.array([(is_cell[pp.mark]).sum(), (~is_cell[pp.mark]).sum()], dtype=float)
+    np.testing.assert_array_equal(block_counts(d).numpy(), counts)
+
+    # calibrated: a constant lambda per block with mass = count
+    log_lam = np.full(support.shape, -np.inf)
+    for b, in_b in enumerate((is_cell, ~is_cell)):
+        area = d.weight * support[:, in_b].sum()
+        log_lam[:, in_b] = np.log(counts[b] / area) - offset
+    log_lam = np.where(support, log_lam, -np.inf)
+    t = torch.from_numpy(log_lam)
+    np.testing.assert_allclose(block_mass(d, t).numpy(), counts, rtol=1e-12)
+    assert mass_calibration(d, t).item() == pytest.approx(0.0, abs=1e-20)
+
+    # by hand on random values
+    rng = np.random.default_rng(0)
+    log_lam = np.where(support, rng.normal(-5.0, 1.0, support.shape), -np.inf)
+    lam = np.where(support, np.exp(log_lam + offset), 0.0)
+    mass = d.weight * np.array([lam[:, is_cell].sum(), lam[:, ~is_cell].sum()])
+    want = ((np.log(mass) - np.log(counts)) ** 2).sum()
+    got = mass_calibration(d, torch.from_numpy(log_lam))
+    assert got.item() == pytest.approx(want, rel=1e-12)
+
+    # the loss term is the calibration of the same evaluation, at the design's offset
+    model.eval()
+    with torch.no_grad():
+        terms = loss_terms(model, d)
+    lam_model = torch.from_numpy(model.intensity.log_lambda(quad.xy))
+    assert terms["calib"].item() == pytest.approx(mass_calibration(d, lam_model).item(), rel=1e-12)
+
+
+def test_step3_parts_are_off_by_default(setup):
+    dom, pp, quad, cov = setup
+    model = make_model(dom, pp, quad, cov)
+    d = design(pp, quad, model.intensity, dom)
+    assert set(loss_terms(model, d)) == {"pnll", "recon", "kl", "smooth_z", "smooth_lambda"}
+    assert set(model.loss_weights) == {"recon", "kl", "smooth_z", "smooth_lambda"}
+    lat = latent_of(model)
+    assert len(lat.private_trunks) == 0 and len(lat.marks_private) == 0
+
+
+def test_torch_save_round_trip_with_step3_parts(setup, tmp_path):
+    dom, pp, quad, cov = setup
+    model = full_model(dom, pp, quad, cov)
+    d = design(pp, quad, model.intensity, dom)
+    trace = fit(model, lambda: loss_terms(model, d), epochs=5, weights=model.loss_weights)
+    assert {"mark_ce", "calib"} <= set(trace.columns)
+    model.train()
+    pseudo_nll(model, d)  # a cached draw with a graph
+    torch.save(model, tmp_path / "model.pt")
+    back = torch.load(tmp_path / "model.pt", weights_only=False)
+    torch.save(model.state_dict(), tmp_path / "state.pt")
+    fresh = full_model(dom, pp, quad, cov)
+    fresh.load_state_dict(torch.load(tmp_path / "state.pt"))
+    want = model.intensity.log_lambda(pp.xy)
+    np.testing.assert_array_equal(back.intensity.log_lambda(pp.xy), want)
+    np.testing.assert_array_equal(fresh.intensity.log_lambda(pp.xy), want)
+    assert back.loss_weights == model.loss_weights

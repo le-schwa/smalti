@@ -14,7 +14,9 @@ The trainable parts are a sum of `Term` modules. A term reads named
 per-location inputs (the region index, a node index, ...), returns its
 contribution ``(g, m)`` and may carry a `Term.penalty` (a regulariser of its
 parameters) and named `Term.loss_terms` (losses that need the data of one
-evaluation, e.g. the reconstruction and KL terms of a latent field). Built in
+evaluation, e.g. the reconstruction and KL terms of a latent field). The
+intensity itself can add a calibration of its integrated mass per block
+(``calib_weight``, see `smalti.model.likelihood.mass_calibration`). Built in
 are `Const` and `Region`; `smalti.model.latent.Latent` is a latent field. New
 features are new terms, without changes to the likelihood.
 """
@@ -25,6 +27,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -35,6 +38,9 @@ from smalti.data.domain import Domain
 from smalti.data.pattern import PointPattern, Vocab, _check_vocab, _normalise_vocab
 from smalti.model.intensity import Intensity
 from smalti.model.quadrature import Quadrature
+
+if TYPE_CHECKING:
+    from smalti.model.likelihood import GibbsDesign
 
 _MASKED = -1e30  # finite stand-in for -inf inside the softmax (no NaN, no inf - inf)
 
@@ -101,11 +107,14 @@ class Term(nn.Module):
     penalty() -> Tensor, optional
         A 0-dim float64 loss added by the caller (`GibbsModel.penalty`); 0
         by default.
-    loss_terms(log_lam_quad, support) -> dict of str to Tensor, optional
+    loss_terms(design, log_lam_pts, log_lam_quad) -> dict of str to Tensor, optional
         Named 0-dim losses of one evaluation, called by
         `smalti.model.likelihood.loss_terms` right after the forward call
-        whose ``log lambda`` at the nodes it receives; none by default.
-        Their weights are `loss_weights` (1 for a name not listed).
+        whose ``log lambda`` it receives: (n, T) at the scored points of
+        ``design`` and (M, T) at its nodes, ``-inf`` where a type is not
+        allowed. The design gives the data of the evaluation (marks,
+        support, node weight, offset, inputs). None by default. Their
+        weights are `loss_weights` (1 for a name not listed).
     check_quadrature(quad), optional
         Raise ValueError if the term cannot be used with the quadrature of a
         design; called by `gibbs_design`. Accepts every quadrature by
@@ -164,7 +173,9 @@ class Term(nn.Module):
         """0-dim float64 penalty; 0 by default."""
         return _zero()
 
-    def loss_terms(self, log_lam_quad: Tensor, support: Tensor) -> dict[str, Tensor]:
+    def loss_terms(
+        self, design: GibbsDesign, log_lam_pts: Tensor, log_lam_quad: Tensor
+    ) -> dict[str, Tensor]:
         """Named losses of the last evaluation; none by default."""
         return {}
 
@@ -272,6 +283,11 @@ class GroundMarkIntensity(nn.Module):
     terms : sequence of Term, optional
         Unbound terms; they are bound (sized) here. ``(Region(),)`` by
         default.
+    calib_weight : float
+        Weight, >= 0, of the loss term ``"calib"``: the squared log ratio of
+        the integrated intensity to the number of points, per block
+        (`smalti.model.likelihood.mass_calibration`), added by
+        `smalti.model.likelihood.loss_terms`. 0 (default) leaves it out.
 
     Raises
     ------
@@ -295,8 +311,12 @@ class GroundMarkIntensity(nn.Module):
         base: np.ndarray,
         *,
         terms: Sequence[Term] | None = None,
+        calib_weight: float = 0.0,
     ) -> None:
         super().__init__()
+        calib_weight = float(calib_weight)
+        if not (math.isfinite(calib_weight) and calib_weight >= 0):
+            raise ValueError(f"calib_weight must be finite and >= 0, got {calib_weight!r}")
         vocab = _normalise_vocab(vocab)
         _check_vocab(vocab)
         labels = sorted(domain.names)
@@ -317,6 +337,7 @@ class GroundMarkIntensity(nn.Module):
 
         self.vocab: Vocab = vocab
         self.domain = domain
+        self.calib_weight = calib_weight
         self.regions: tuple[str, ...] = tuple(domain.names[k] for k in labels)
         # label -> region index; -1 for unobserved (-1), empty (0) and unused labels
         lookup = np.full(max(labels, default=0) + 2, -1, dtype=np.int64)
@@ -340,6 +361,7 @@ class GroundMarkIntensity(nn.Module):
         quad: Quadrature | None = None,
         terms: Sequence[Term] | None = None,
         min_count: float = 0.5,
+        calib_weight: float = 0.0,
     ) -> GroundMarkIntensity:
         """Build the model so that it starts at the homogeneous intensity.
 
@@ -361,6 +383,8 @@ class GroundMarkIntensity(nn.Module):
             Unbound terms, ``(Region(),)`` by default.
         min_count : float
             Floor on ``n_c``, > 0.
+        calib_weight : float
+            Weight of the mass calibration, as in the constructor.
 
         Returns
         -------
@@ -397,7 +421,15 @@ class GroundMarkIntensity(nn.Module):
         ).reshape(len(labels), len(lam))
         total = (allowed * lam[None, :]).sum(axis=1)
         base = np.where(total > 0, np.log(np.where(total > 0, total, 1.0)), 0.0)
-        return cls(pattern.vocab, domain, allowed, np.log(lam), base, terms=terms)
+        return cls(
+            pattern.vocab,
+            domain,
+            allowed,
+            np.log(lam),
+            base,
+            terms=terms,
+            calib_weight=calib_weight,
+        )
 
     @property
     def allowed(self) -> np.ndarray:
@@ -513,10 +545,12 @@ class GroundMarkIntensity(nn.Module):
 
     @property
     def loss_weights(self) -> dict[str, float]:
-        """Weights of the named loss terms of all terms."""
+        """Weights of the named loss terms of all terms, and of ``"calib"`` if on."""
         out: dict[str, float] = {}
         for term in self.terms:
             out.update(term.loss_weights)
+        if self.calib_weight > 0:
+            out["calib"] = self.calib_weight
         return out
 
     def penalty(self) -> Tensor:

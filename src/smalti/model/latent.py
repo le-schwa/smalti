@@ -18,17 +18,22 @@ Besides ``(g, m)`` the term returns four named loss terms per evaluation
 (`Latent.loss_terms`), the terms that are always active in the reference
 ``sivae_loss``: the reconstruction of ``X`` by a decoder, the KL divergence of
 the posterior from ``N(0, I)``, the Dirichlet energy of ``mu`` over
-grid-adjacent nodes, and that of ``log lambda_c``. Their weights are
-`Latent.loss_weights`; `smalti.model.training.fit` applies them.
+grid-adjacent nodes, and that of ``log lambda_c``. Optional, as in the
+reference: a class-balanced mark cross-entropy (``mark_ce_weight``) and
+private latent dimensions per block (``private_dims``; for one block the
+reference's ``genus_private_dim``). Their weights are `Latent.loss_weights`;
+`smalti.model.training.fit` applies them. The reference's mass calibration
+concerns the whole intensity and is an option of `GroundMarkIntensity`
+(``calib_weight``).
 
-Not ported (yet): the mark cross-entropy, private latent dimensions,
-mass calibration, residual fields and the latent interaction.
+Not ported: residual fields and the latent interaction.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -37,6 +42,9 @@ from torch import Tensor, nn
 
 from smalti.model.ground_mark import GroundMarkIntensity, Inputs, Term, TermShape
 from smalti.model.quadrature import Quadrature
+
+if TYPE_CHECKING:
+    from smalti.model.likelihood import GibbsDesign
 
 DEFAULT_WEIGHTS = {"recon": 1.0, "kl": 0.1, "smooth_z": 1.0, "smooth_lambda": 10.0}
 
@@ -160,6 +168,57 @@ def dirichlet_energy(values: Tensor, i0: Tensor, i1: Tensor, mask: Tensor | None
     return (diff**2).sum() / n
 
 
+def class_weights(mark: Tensor, type_block: Tensor, n_types: int) -> Tensor:
+    """(T,) per-type weights ``1 / n_c``, normalised to mean 1 over the points of each block.
+
+    As the reference (``sivae.class_weights`` with ``block``): within each
+    block the weights are rescaled so that their average over the block's
+    points is 1, so every type of a block carries the same total weight and
+    the two blocks are balanced separately. A type without points gets 0.
+
+    Parameters
+    ----------
+    mark : Tensor
+        (n,) int64 types of the points.
+    type_block : Tensor
+        (T,) int64 block of every type.
+    n_types : int
+        T.
+    """
+    counts = torch.bincount(mark, minlength=n_types).double()
+    inv = torch.where(counts > 0, 1.0 / counts.clamp(min=1.0), torch.zeros_like(counts))
+    n_blocks = int(type_block.max()) + 1 if type_block.numel() else 0
+    per_block_n = counts.new_zeros(n_blocks).index_add(0, type_block, counts)
+    per_block_w = counts.new_zeros(n_blocks).index_add(0, type_block, inv * counts)
+    mean_w = per_block_w / per_block_n.clamp(min=1.0)
+    return inv / mean_w[type_block].clamp(min=1e-12)
+
+
+def mark_cross_entropy(log_lam_pts: Tensor, mark: Tensor, weight: Tensor | None = None) -> Tensor:
+    """Mean cross-entropy of the observed types under the mark distribution at the points.
+
+    ``-log p_{c_i}(x_i)`` with ``p_c(u) = lambda_c(u) / sum_{c'} lambda_c'(u)``
+    over the types allowed at ``u`` (the masked softmax of
+    `GroundMarkIntensity`), averaged over the points, each weighted by
+    ``weight[c_i]`` if given (``(ce * w).mean()`` as in the reference).
+
+    Parameters
+    ----------
+    log_lam_pts : Tensor
+        (n, T) ``log lambda_c`` at the points, ``-inf`` where a type is not
+        allowed.
+    mark : Tensor
+        (n,) int64 observed types.
+    weight : Tensor, optional
+        (T,) per-type weights (`class_weights`).
+    """
+    log_p = log_lam_pts - torch.logsumexp(log_lam_pts, dim=1, keepdim=True)
+    ce = -log_p.gather(1, mark[:, None]).squeeze(1)
+    if weight is not None:
+        ce = ce * weight.to(ce.dtype)[mark]
+    return ce.mean()
+
+
 # ----------------------------------------------------------------------
 # The term
 
@@ -172,6 +231,20 @@ class Latent(Term):
     ending in a linear layer of width ``hidden[-1]`` and ``logvar_head``
     zero-initialised (unit variance at the start). The decoder is the MLP
     ``latent_dim -> hidden -> F``.
+
+    Private dimensions (``private_dims = {block: P_b}``; for a single block
+    the reference's ``genus_private_dim``): every listed block gets its own
+    encoder trunk (the MLP of `private_hidden`, reading ``X`` directly) with
+    its own ``mu`` and ``logvar`` heads (``logvar`` zero-initialised), which
+    append ``P_b`` columns to ``z``; ``z`` has ``D + P`` columns, ``P = sum_b
+    P_b``, the shared ones first, then the private ones in the order of
+    ``private_dims``. The ground net and the decoder read the shared part
+    only. The mark net is split as the reference's ``SplitMarkNet``: the
+    types of every listed block get their own net reading the shared part
+    and that block's private columns, the types of all other blocks share
+    one net on the shared part. A gradient of one block's marks therefore
+    never reaches another block's private columns. The KL term and
+    ``smooth_z`` run over all ``D + P`` columns.
 
     Sampling (``Sivae.latent``): in training mode ``z = mu + eps * sigma /
     sqrt(S)``, ``eps ~ N(0, I)``, ``S = mc_samples`` (the average of S draws,
@@ -197,6 +270,17 @@ class Latent(Term):
     types; smalti keeps its per-region base and the softmax over the types
     allowed at ``u``, so the start identity is exact per region.
 
+    Mark cross-entropy (``mark_ce_weight > 0``): `mark_cross_entropy` of the
+    observed types at the points of the design `loss_terms` is called with
+    (the fit part), under the mark distribution of the same evaluation (the
+    same draw as the PNLL), optionally weighted by `class_weights` of those
+    points (``class_balanced``). The reference uses the unmasked softmax of
+    its mark net; here the distribution is that of the intensity: the masked
+    softmax over the types allowed at the point, and with further terms (a
+    `Region`) their ``m`` is part of it. With `Latent` as the only term the
+    logits are the reference's ``log pi_c + m_c`` restricted to the allowed
+    types.
+
     Loss terms (`loss_terms`, per evaluation, on the draw of the last forward
     call; ``sivae_loss``):
 
@@ -206,7 +290,8 @@ class Latent(Term):
     - ``smooth_z``: `dirichlet_energy` of ``mu`` over grid-adjacent nodes;
     - ``smooth_lambda``: `dirichlet_energy` of ``log lambda_c`` at the nodes,
       only over the (edge, type) pairs where the type is allowed at both
-      nodes (the reference has no mask: its log lambda is finite everywhere).
+      nodes (the reference has no mask: its log lambda is finite everywhere);
+    - ``mark_ce`` (only with ``mark_ce_weight > 0``): the mark cross-entropy.
 
     Parameters
     ----------
@@ -228,14 +313,31 @@ class Latent(Term):
         (``mark_siren=True``).
     mc_samples : int
         S, >= 1; 16.
+    private_dims : mapping of str to int, optional
+        Number of private latent columns (>= 1) per block; None (default) has
+        none. ``{"microbe": 16}`` is the reference fits' ``genus_private_dim =
+        16``. Every key must be a block of the vocabulary (checked when the
+        term is bound).
+    private_hidden : sequence of int
+        Hidden widths of every private encoder trunk; (32,).
+    mark_ce_weight : float
+        Weight, >= 0, of the loss term ``mark_ce``; 0 (default) leaves it
+        out. 20 in the reference fits.
+    class_balanced : bool
+        Weight the mark cross-entropy by `class_weights` of the points
+        (default, as ``class_balanced_marks=True``); False gives the plain
+        mean.
     weights : mapping of str to float, optional
         Weights of the loss terms, merged into ``DEFAULT_WEIGHTS`` (recon 1,
         kl 0.1, smooth_z 1, smooth_lambda 10).
     seed : int
-        ``torch.manual_seed(seed)`` before the encoder and decoder, ``seed``
-        before the ground net and ``seed + 1`` before the mark net, as in the
-        reference (with ``latent_seed == seed``). The global RNG state is not
-        changed.
+        ``torch.manual_seed(seed)`` before the encoder (shared trunk and
+        heads, then the private trunk and heads of every listed block in
+        order) and the decoder, ``seed`` before the ground net and ``seed + 1``
+        before the mark net; with private columns ``seed + 1`` before the
+        shared net of the other blocks and ``seed + 2 + k`` before that of the
+        listed block number k (k = 0, 1, ...). With one listed block this is
+        the reference (with ``latent_seed == seed``). The global RNG state is not changed.
 
     Notes
     -----
@@ -259,6 +361,10 @@ class Latent(Term):
         mark_hidden: Sequence[int] = (64, 64),
         mark_siren_w0: float | None = None,
         mc_samples: int = 16,
+        private_dims: Mapping[str, int] | None = None,
+        private_hidden: Sequence[int] = (32,),
+        mark_ce_weight: float = 0.0,
+        class_balanced: bool = True,
         weights: Mapping[str, float] | None = None,
         seed: int = 0,
     ) -> None:
@@ -272,6 +378,12 @@ class Latent(Term):
             raise ValueError(f"mc_samples must be an integer >= 1, got {mc_samples!r}")
         if mark_siren_w0 is not None and not (math.isfinite(mark_siren_w0) and mark_siren_w0 > 0):
             raise ValueError(f"mark_siren_w0 must be None or finite and > 0, got {mark_siren_w0!r}")
+        private_dims = dict(private_dims or {})
+        for block, dim in private_dims.items():
+            if int(dim) != dim or dim < 1:
+                raise ValueError(f"private_dims[{block!r}] must be an integer >= 1, got {dim!r}")
+        if not (math.isfinite(mark_ce_weight) and mark_ce_weight >= 0):
+            raise ValueError(f"mark_ce_weight must be finite and >= 0, got {mark_ce_weight!r}")
         merged = dict(DEFAULT_WEIGHTS)
         for name, w in (weights or {}).items():
             if name not in DEFAULT_WEIGHTS:
@@ -287,7 +399,13 @@ class Latent(Term):
         self.mark_hidden = tuple(int(h) for h in mark_hidden)
         self.mark_siren_w0 = None if mark_siren_w0 is None else float(mark_siren_w0)
         self.mc_samples = int(mc_samples)
+        self.private_dims = {str(b): int(d) for b, d in private_dims.items()}
+        self.private_hidden = tuple(int(h) for h in private_hidden)
+        self.mark_ce_weight = float(mark_ce_weight)
+        self.class_balanced = bool(class_balanced)
         self.seed = int(seed)
+        if self.mark_ce_weight > 0:
+            merged["mark_ce"] = self.mark_ce_weight
         self.loss_weights: dict[str, float] = merged
         self.register_buffer("x", torch.from_numpy(values))
         i0, i1 = grid_adjacency(covariates.quad)
@@ -305,19 +423,70 @@ class Latent(Term):
             self.logvar_head = nn.Linear(width, self.latent_dim).double()
             nn.init.zeros_(self.logvar_head.weight)
             nn.init.zeros_(self.logvar_head.bias)
+            # private trunks and heads: after the shared heads, before the decoder
+            self.private_trunks = nn.ModuleDict()
+            self.mu_heads_priv = nn.ModuleDict()
+            self.logvar_heads_priv = nn.ModuleDict()
+            p_width = self.private_hidden[-1] if self.private_hidden else n_features
+            for block, dim in self.private_dims.items():
+                self.private_trunks[block] = _mlp(n_features, self.private_hidden, p_width).double()
+                self.mu_heads_priv[block] = nn.Linear(p_width, dim).double()
+                logvar_head = nn.Linear(p_width, dim).double()
+                nn.init.zeros_(logvar_head.weight)
+                nn.init.zeros_(logvar_head.bias)
+                self.logvar_heads_priv[block] = logvar_head
             self.decoder = _mlp(self.latent_dim, self.hidden, n_features).double()
 
     # -- sizing ---------------------------------------------------------------
     def build(self, shape: TermShape) -> None:
+        blocks: list[str] = []
+        for b, _ in shape.vocab:
+            if b not in blocks:
+                blocks.append(b)
+        type_block = torch.tensor([blocks.index(b) for b, _ in shape.vocab], dtype=torch.int64)
+        self.register_buffer("type_block", type_block, persistent=False)
+        unknown = [b for b in self.private_dims if b not in blocks]
+        if unknown:
+            raise ValueError(f"private_dims names blocks {unknown} that are not in {blocks}")
+        # columns of z: shared [0, D), then each listed block's private columns
+        self._private_cols: dict[str, tuple[int, int]] = {}
+        start = self.latent_dim
+        for block, dim in self.private_dims.items():
+            self._private_cols[block] = (start, start + dim)
+            start += dim
+        private = torch.zeros(shape.n_types, dtype=torch.bool)
+        for block in self.private_dims:
+            private |= type_block == blocks.index(block)
+        self.register_buffer("shared_types", torch.nonzero(~private).squeeze(1), persistent=False)
+        self._private_type_names: list[str] = []
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(self.seed)
             self.ground = _head_net(self.latent_dim, self.ground_hidden, 1, siren_w0=None)
             torch.manual_seed(self.seed + 1)
-            self.marks = _head_net(
-                self.latent_dim, self.mark_hidden, shape.n_types, siren_w0=self.mark_siren_w0
+            # the net of the blocks without private columns; None if every block has its own
+            self.marks = (
+                _head_net(
+                    self.latent_dim,
+                    self.mark_hidden,
+                    int((~private).sum()),
+                    siren_w0=self.mark_siren_w0,
+                ).double()
+                if (~private).any()
+                else None
             )
+            # registered after ground and marks: the parameter order of the reference
+            self.marks_private = nn.ModuleDict()
+            for k, (block, dim) in enumerate(self.private_dims.items()):
+                types = torch.nonzero(type_block == blocks.index(block)).squeeze(1)
+                self.register_buffer(f"private_types_{k}", types, persistent=False)
+                torch.manual_seed(self.seed + 2 + k)
+                self.marks_private[block] = _head_net(
+                    self.latent_dim + dim,
+                    self.mark_hidden,
+                    len(types),
+                    siren_w0=self.mark_siren_w0,
+                ).double()
         self.ground.double()
-        self.marks.double()
 
     # -- the quadrature -------------------------------------------------------
     @property
@@ -351,9 +520,34 @@ class Latent(Term):
 
     # -- the latent field -----------------------------------------------------
     def encode(self) -> tuple[Tensor, Tensor]:
-        """``(mu, logvar)``, each (M, D), at all nodes."""
+        """``(mu, logvar)``, each (M, D + P), at all nodes; private columns last."""
         h = self.trunk(self.x)
-        return self.mu_head(h), self.logvar_head(h)
+        mus, logvars = [self.mu_head(h)], [self.logvar_head(h)]
+        for block in self.private_dims:
+            hp = self.private_trunks[block](self.x)
+            mus.append(self.mu_heads_priv[block](hp))
+            logvars.append(self.logvar_heads_priv[block](hp))
+        if len(mus) == 1:
+            return mus[0], logvars[0]
+        return torch.cat(mus, dim=-1), torch.cat(logvars, dim=-1)
+
+    def mark_logits(self, z: Tensor) -> Tensor:
+        """(M, T) ``m`` from ``z`` (M, D + P); with private columns, split by block."""
+        shared_z = z[:, : self.latent_dim]
+        if not self.private_dims:
+            return self.marks(shared_z)
+        m = z.new_zeros(z.shape[0], len(self.shape.vocab))
+        if self.marks is not None:
+            m = m.index_copy(1, self.shared_types, self.marks(shared_z))
+        for k, block in enumerate(self.private_dims):
+            lo, hi = self._private_cols[block]
+            if lo == self.latent_dim and hi == z.shape[1]:  # one block: all of z, as the reference
+                own = z
+            else:
+                own = torch.cat([shared_z, z[:, lo:hi]], dim=-1)
+            types = getattr(self, f"private_types_{k}")
+            m = m.index_copy(1, types, self.marks_private[block](own))
+        return m
 
     def draw(self, mu: Tensor, logvar: Tensor) -> Tensor:
         """``z``: a draw from ``N(mu, sigma^2 / S)`` in training mode, ``mu`` in eval mode."""
@@ -364,7 +558,7 @@ class Latent(Term):
 
     @torch.no_grad()
     def posterior_mean(self) -> np.ndarray:
-        """(M, D) posterior mean ``mu`` at the nodes."""
+        """(M, D + P) posterior mean ``mu`` at the nodes; private columns last."""
         return self.encode()[0].cpu().numpy()
 
     def forward(self, inputs: Inputs) -> tuple[Tensor, Tensor]:
@@ -373,36 +567,41 @@ class Latent(Term):
             raise ValueError(f"node indices must lie in [0, {self.n_nodes})")
         mu, logvar = self.encode()
         z = self.draw(mu, logvar)
-        g = self.ground(z).squeeze(-1)
-        m = self.marks(z)
+        g = self.ground(z[:, : self.latent_dim]).squeeze(-1)
+        m = self.mark_logits(z)
         self._last = {"mu": mu, "logvar": logvar, "z": z}
         return g[node], m[node]
 
     @property
     def last_draw(self) -> Tensor | None:
-        """(M, D) ``z`` of the last forward call, or None."""
+        """(M, D + P) ``z`` of the last forward call, or None."""
         return None if self._last is None else self._last["z"]
 
     # -- loss terms -------------------------------------------------------------
     def reconstruction(self, z: Tensor) -> Tensor:
-        """``mean_nodes sum_features (decoder(z) - X)^2``."""
-        return ((self.decoder(z) - self.x) ** 2).sum(-1).mean()
+        """``mean_nodes sum_features (decoder(z_shared) - X)^2``."""
+        return ((self.decoder(z[:, : self.latent_dim]) - self.x) ** 2).sum(-1).mean()
 
     def kl_divergence(self, mu: Tensor, logvar: Tensor) -> Tensor:
         """``mean_nodes sum_dims KL(N(mu, exp(logvar) / S) || N(0, 1))``."""
         eff = logvar - math.log(self.mc_samples)
         return (-0.5 * (1 + eff - mu**2 - eff.exp()).sum(-1)).mean()
 
-    def loss_terms(self, log_lam_quad: Tensor, support: Tensor) -> dict[str, Tensor]:
-        """``recon``, ``kl``, ``smooth_z`` and ``smooth_lambda`` of the last forward call.
+    def loss_terms(
+        self, design: GibbsDesign, log_lam_pts: Tensor, log_lam_quad: Tensor
+    ) -> dict[str, Tensor]:
+        """``recon``, ``kl``, ``smooth_z``, ``smooth_lambda`` (and ``mark_ce``) of the last call.
 
         Parameters
         ----------
+        design : GibbsDesign
+            The design of the evaluation (the fit part): its support, and
+            for ``mark_ce`` its marks.
+        log_lam_pts : Tensor
+            (n, T) ``log lambda_c`` at the points of ``design`` from the same
+            evaluation; ``-inf`` where a type is not allowed.
         log_lam_quad : Tensor
-            (M, T) ``log lambda_c`` at the nodes from the same evaluation;
-            ``-inf`` where a type is not allowed.
-        support : Tensor
-            (M, T) bool, the allowed types at the nodes.
+            (M, T) the same at the nodes.
 
         Raises
         ------
@@ -420,14 +619,20 @@ class Latent(Term):
             )
         mu, logvar, z = self._last["mu"], self._last["logvar"], self._last["z"]
         self._last = None  # consumed; frees the graph of this evaluation
-        return {
+        support = design.support.to(log_lam_quad.device)
+        out = {
             "recon": self.reconstruction(z),
             "kl": self.kl_divergence(mu, logvar),
             "smooth_z": dirichlet_energy(mu, self.edge_i, self.edge_j),
-            "smooth_lambda": dirichlet_energy(
-                log_lam_quad, self.edge_i, self.edge_j, mask=support.to(log_lam_quad.device)
-            ),
+            "smooth_lambda": dirichlet_energy(log_lam_quad, self.edge_i, self.edge_j, mask=support),
         }
+        if self.mark_ce_weight > 0:
+            mark = design.mark.to(log_lam_pts.device)
+            weight = None
+            if self.class_balanced:
+                weight = class_weights(mark, self.type_block, len(self.shape.vocab))
+            out["mark_ce"] = mark_cross_entropy(log_lam_pts, mark, weight)
+        return out
 
     # -- pickling -------------------------------------------------------------
     def __getstate__(self) -> dict:
@@ -439,8 +644,14 @@ class Latent(Term):
         if not self.is_bound:
             return "unbound"
         mark = "tanh" if self.mark_siren_w0 is None else f"SIREN w0={self.mark_siren_w0:g}"
-        return (
+        out = (
             f"M={self.n_nodes:,}, F={self.x.shape[1]}, D={self.latent_dim}, "
             f"hidden={self.hidden}, ground={self.ground_hidden}, marks={self.mark_hidden} "
             f"({mark}), S={self.mc_samples}, edges={self.edge_i.numel():,}"
         )
+        if self.private_dims:
+            out += f", private {self.private_dims} (trunk {self.private_hidden})"
+        if self.mark_ce_weight:
+            balanced = "class-balanced" if self.class_balanced else "unweighted"
+            out += f", mark_ce {self.mark_ce_weight:g} ({balanced})"
+        return out

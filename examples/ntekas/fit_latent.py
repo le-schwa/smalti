@@ -28,6 +28,20 @@ otherwise. It writes ``out/fit_latent_density_check.png`` and
 ``out/model_latent_nodens.pt`` and none of the default outputs:
 
     uv run python examples/ntekas/fit_latent.py --drop-density
+
+Full reference configuration: with ``--rec`` the default latent fit (Latent)
+runs next to Latent-rec, the nb68 / ``recommended-sat`` intensity of the
+reference: the same model plus 16 private latent columns for the microbe
+block (private encoder trunk (32,)), a class-balanced mark cross-entropy of
+weight 20 and the mass calibration per block of weight 1, with the same
+schedule. The table adds the minimum of the val PNLL over all recorded
+epochs, the mark cross-entropy and accuracy per block on the test part
+(the posterior of the full model, interaction included, renormalised over
+the types of the point's block, as the reference's ``mark_scores``) and the
+nb68 reference values (seed 0). It writes ``out/fit_latent_rec_trace.png``
+and ``out/model_latent_rec.pt`` and none of the default outputs:
+
+    uv run python examples/ntekas/fit_latent.py --rec
 """
 
 from __future__ import annotations
@@ -79,11 +93,36 @@ SERIES = ["#2a78d6", "#eb6834", "#1baf7a"]  # categorical slots 1-3
 MM2 = 1e6
 DENSITY_CHANNELS = ("mic:logdens", "cell:logdens")
 
+# Latent-rec: the remaining parts of the nb68 (recommended-sat) intensity
+REC_LATENT = {
+    "private_dims": {"microbe": 16},  # the reference's genus_private_dim = 16
+    "private_hidden": (32,),
+    "mark_ce_weight": 20.0,
+    "class_balanced": True,
+}
+REC_CALIB = 1.0
+# nb68 reference fit, seed 0 (st-analysis): PNLL and test mark scores
+NB68 = {
+    "fit": 9.109,
+    "val": 10.511,
+    "test": 10.144,
+    "CE cell": 2.354,
+    "acc cell": 0.362,
+    "CE microbe": 1.795,
+    "acc microbe": 0.439,
+}
+
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-parser.add_argument(
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument(
     "--drop-density",
     action="store_true",
     help="also fit the latent model without the log density channels (diagnostic)",
+)
+mode.add_argument(
+    "--rec",
+    action="store_true",
+    help="also fit the full nb68 configuration (private columns, mark CE, calibration)",
 )
 args = parser.parse_args()
 
@@ -121,12 +160,14 @@ with np.load(OUT / "covariates_ref_smalti.npz") as z:
         raise SystemExit("covariates_ref_smalti.npz is not on this quadrature; rerun covariates.py")
     cov = Covariates(z["values"], tuple(str(n) for n in z["names"]), quad)
 print(f"covariates: {len(quad.xy):,} nodes x {cov.n_channels} channels {list(cov.names)}")
-variants = {"Latent": cov}
+variants = {"Latent": (cov, {}, 0.0)}
+if args.rec:
+    variants["Latent-rec"] = (cov, REC_LATENT, REC_CALIB)
 if args.drop_density:
     keep = [j for j, n in enumerate(cov.names) if n not in DENSITY_CHANNELS]
     assert len(keep) == cov.n_channels - len(DENSITY_CHANNELS), cov.names
     nodens = Covariates(cov.values[:, keep], tuple(cov.names[j] for j in keep), quad).standardise()
-    variants = {"Latent-11": cov, "Latent-9": nodens}
+    variants = {"Latent-11": (cov, {}, 0.0), "Latent-9": (nodens, {}, 0.0)}
     print(f"without density: {nodens.n_channels} channels {list(nodens.names)}")
 
 
@@ -147,7 +188,7 @@ def designs_for(intensity) -> dict:
     }
 
 
-rows, traces, models = {}, {}, {}
+rows, traces, models, designs = {}, {}, {}, {}
 
 # -- Region (as fit_region_intensity.py, step 3) ----------------------------------- #
 print(f"\nRegion: joint fit, hard core, {SATURATION}, lr {LR}, {EPOCHS} epochs")
@@ -184,20 +225,24 @@ if saved.exists():
 
 
 # -- Latent -------------------------------------------------------------------------- #
-def fit_latent(label: str, cov: Covariates):
+def fit_latent(label: str, cov: Covariates, latent_kw: dict, calib_weight: float):
     print(
         f"\n{label}: joint fit, hard core, {SATURATION}, lr {LR}, {EPOCHS} epochs, "
         f"PNLL weight {RAMP}, early stopping from epoch {RAMP.ready}"
     )
     torch.manual_seed(0)
     # SIREN w0 = 5 in the mark net, as in the nb68 (recommended-sat) reference fits
-    latent = Latent(cov, mark_siren_w0=5.0, seed=0)
+    latent = Latent(cov, mark_siren_w0=5.0, seed=0, **latent_kw)
     model = GibbsModel(
         LinearInteraction(fit_pp.vocab, basis, saturation=SATURATION),
-        GroundMarkIntensity.from_pattern(fit_pp, domain, SUPPORT, quad=quad, terms=[latent]),
+        GroundMarkIntensity.from_pattern(
+            fit_pp, domain, SUPPORT, quad=quad, terms=[latent], calib_weight=calib_weight
+        ),
     )
     print(f"  {model.intensity}")
     print(f"  {latent.extra_repr()}")
+    if calib_weight:
+        print(f"  mass calibration per block, weight {calib_weight:g}")
     t = time.perf_counter()
     d_latent = designs_for(model.intensity)
     print(f"  designs {time.perf_counter() - t:.1f} s")
@@ -230,21 +275,54 @@ def fit_latent(label: str, cov: Covariates):
         "s / epoch": seconds / EPOCHS,
     }
     print(f"  fit {seconds:.1f} s ({seconds / EPOCHS:.3f} s / epoch), best epoch {best}")
-    traces[label], models[label] = trace, model
+    traces[label], models[label], designs[label] = trace, model, d_latent
     return model, latent, trace, best
 
 
-traces["Region"] = trace
-for label, c in variants.items():
-    model, latent, trace, best = fit_latent(label, c)
+traces["Region"], models["Region"], designs["Region"] = trace, region, d_region
+for label, (c, kw, calib) in variants.items():
+    model, latent, trace, best = fit_latent(label, c, kw, calib)
+
+
+@torch.no_grad()
+def mark_scores(model, d) -> dict[str, float]:
+    """Mark cross-entropy and top-1 accuracy per block on a scored part.
+
+    The posterior of the full model, ``lambda_c(x) * exp(S(x, c))`` at the
+    posterior mean, hard core included, renormalised over the types of the
+    point's block (all allowed where that block's points lie), as the
+    reference's ``mark_scores`` ("cell types | cell", "genera | microbe").
+    """
+    model.eval()
+    inter = model.interaction
+    dtype = next(inter.parameters()).dtype
+    s = torch.zeros(d.n_points, d.n_types, dtype=torch.float64)
+    if d.nb_pts_active.numel():
+        s[d.nb_pts_active] = inter(d.nb_pts_values.to(dtype)).double()
+    if d.has_hard_core:
+        s = s - d.hc_penalty * d.hc_pts[:, d.type_block].double()
+    log_lam = model.intensity.log_lambda_inputs(dict(d.inputs_pts)) + s
+    mark = d.mark
+    block_of = torch.tensor(type_block)
+    out = {}
+    for b, block in enumerate(fit_pp.blocks):
+        keep = block_of[mark] == b
+        q = torch.where(block_of == b, log_lam[keep], -torch.inf)  # the block's types
+        log_p = q - torch.logsumexp(q, dim=1, keepdim=True)
+        y = mark[keep]
+        out[f"CE {block}"] = float(-log_p.gather(1, y[:, None]).mean())
+        out[f"acc {block}"] = float((q.argmax(1) == y).double().mean())
+    return out
+
 
 # -- table ----------------------------------------------------------------------------- #
+type_block = np.asarray(fit_pp.type_block)
 table = pd.DataFrame(rows).T
 table.index.name = "intensity"
 fmt = {k: "{:.5f}".format for k in FRACTIONS}
 fmt.update({"best epoch": "{:.0f}".format, "run time (s)": "{:.1f}".format})
 fmt["s / epoch"] = "{:.3f}".format
-if args.drop_density:  # the val PNLL over all recorded epochs, also before select_from
+if args.drop_density or args.rec:  # the val PNLL over all recorded epochs, also before select_from
     for label, tr in traces.items():
         j = tr.nll_val.idxmin()
         table.loc[label, "min val epoch"] = tr.epoch[j]
@@ -252,16 +330,26 @@ if args.drop_density:  # the val PNLL over all recorded epochs, also before sele
         table.loc[label, "last val"] = tr.nll_val.iloc[-1]
     fmt.update({"min val epoch": "{:.0f}".format, "min val": "{:.5f}".format})
     fmt["last val"] = "{:.5f}".format
+if args.rec:
+    for label, m in models.items():
+        for key, v in mark_scores(m, designs[label]["test"]).items():
+            table.loc[label, key] = v
+    table.loc["nb68 reference (seed 0)", list(NB68)] = list(NB68.values())
+    fmt.update({k: "{:.3f}".format for k in NB68 if k not in FRACTIONS})
 print(
     "\nPNLL (cell hard core, saturation; latent at the posterior mean; fit/val/test at the "
-    "selected epoch)"
+    "selected epoch)" + ("; mark CE and accuracy on test, per block" if args.rec else "")
 )
-with pd.option_context("display.width", 200):
-    print(table.to_string(formatters=fmt))
+with pd.option_context("display.width", 250, "display.max_columns", 30):
+    print(table.to_string(formatters=fmt, na_rep="-"))
 
 OUT.mkdir(exist_ok=True)
-saved = OUT / ("model_latent_nodens.pt" if args.drop_density else "model_latent.pt")
-torch.save(models["Latent-9" if args.drop_density else "Latent"].state_dict(), saved)
+keep_model = {"drop": "Latent-9", "rec": "Latent-rec"}
+name = "drop" if args.drop_density else "rec" if args.rec else None
+saved = OUT / {"drop": "model_latent_nodens.pt", "rec": "model_latent_rec.pt"}.get(
+    name, "model_latent.pt"
+)
+torch.save(models[keep_model.get(name, "Latent")].state_dict(), saved)
 print(f"\nsaved {saved}")
 
 # -- plots ------------------------------------------------------------------------------- #
@@ -288,9 +376,6 @@ def image(v: np.ndarray) -> np.ndarray:
     img = np.full(shape, np.nan)
     img[k[:, 1], k[:, 0]] = v
     return img
-
-
-type_block = np.asarray(fit_pp.type_block)
 
 
 def log_totals(model) -> dict[str, np.ndarray]:
@@ -355,8 +440,57 @@ def density_check() -> None:
     plt.close(fig)
 
 
+def rec_trace() -> None:
+    """Loss terms of Latent-rec over epochs, with the new mark CE and calibration."""
+    tr = traces["Latent-rec"]
+    b = int(tr.epoch[tr.best].item())
+    panels = [
+        ("pnll", "PNLL per point (fit, sampled z)"),
+        ("nll_val", "PNLL per point (val, posterior mean)"),
+        ("mark_ce", "mark cross-entropy (fit, class-balanced)"),
+        ("calib", "mass calibration"),
+        ("recon", "reconstruction"),
+        ("kl", "KL divergence"),
+        ("smooth_z", "Dirichlet energy of mu"),
+        ("smooth_lambda", "Dirichlet energy of log lambda"),
+    ]
+    fig, axes = plt.subplots(2, 4, figsize=(18, 7), sharex=True)
+    for ax, (col, title) in zip(axes.flat, panels):
+        ax.plot(tr.epoch, tr[col], color=SERIES[0], lw=1.5, label="Latent-rec")
+        if col == "nll_val":
+            other = traces["Latent"]
+            ax.plot(other.epoch, other[col], color=SERIES[2], lw=1.2, label="Latent")
+            ax.axhline(rows["Region"]["val"], color="#333333", lw=1, label="Region (selected)")
+            ax.legend(frameon=False, fontsize=8)
+        for e, ls in ((RAMP.warmup, ":"), (RAMP.ready, "--")):
+            ax.axvline(e, color="#888888", lw=1, ls=ls)
+        ax.axvline(b, color=SERIES[1], lw=1.2)
+        ax.set_title(title, loc="left", fontsize=10)
+        if col in ("pnll", "nll_val"):  # the start sits far above the fitted values
+            vals = tr[col][tr.epoch >= RAMP.warmup]
+            if col == "nll_val":
+                vals = np.concatenate([vals, other[col][other.epoch >= RAMP.warmup]])
+            lo, hi = np.nanmin(vals), np.nanmax(vals)
+            ax.set_ylim(lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))
+        if col == "calib":
+            ax.set_yscale("log")
+    for ax in axes[1]:
+        ax.set_xlabel("epoch")
+    fig.suptitle(
+        f"{SECTION}: Latent-rec (nb68 configuration), loss terms over epochs (unweighted). "
+        f"Dotted: end of warm-up, dashed: end of ramp, orange: selected epoch {b}",
+        x=0.01,
+        ha="left",
+    )
+    fig.tight_layout()
+    fig.savefig(OUT / "fit_latent_rec_trace.png", dpi=150)
+    plt.close(fig)
+
+
 if args.drop_density:
     density_check()
+elif args.rec:
+    rec_trace()
 else:
     # trace
     panels = [
