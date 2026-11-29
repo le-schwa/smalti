@@ -698,7 +698,8 @@ def saturation_report(model: nn.Module, design: GibbsDesign, *, tol: float = 0.0
     ----------
     model : nn.Module
         Interaction with a ``vocab``, ``raw(n)`` (the unsaturated ``S``) and
-        ``saturation`` (None or a `Saturation`), e.g. `LinearInteraction`, or
+        ``saturation`` (None or a `Saturation`), e.g. `LinearInteraction` or
+        `EmbeddingInteraction`, or
         a `GibbsModel` (its interaction is described).
     design : GibbsDesign
         The locations to describe.

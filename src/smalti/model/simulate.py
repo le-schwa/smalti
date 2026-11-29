@@ -94,9 +94,9 @@ def birth_death(
     ----------
     model : nn.Module
         Interaction with ``vocab``, ``basis``, ``theta()``, ``raw(n)`` and
-        ``saturation``, e.g. `LinearInteraction`; or a `GibbsModel`, whose
-        interaction is used and whose intensity is the default for
-        ``intensity``.
+        ``saturation``, e.g. `LinearInteraction` or `EmbeddingInteraction`;
+        or a `GibbsModel`, whose interaction is used and whose intensity is the
+        default for ``intensity``.
     quad : Quadrature
         Nodes for the birth proposal and the frozen field.
     pattern : PointPattern

@@ -585,7 +585,8 @@ class GibbsModel(nn.Module):
     Parameters
     ----------
     interaction : nn.Module
-        Interaction with ``vocab``, e.g. `LinearInteraction`.
+        Interaction with ``vocab``: a `BasisInteraction` such as
+        `LinearInteraction` or `EmbeddingInteraction`.
     intensity : Intensity
         A `GroundMarkIntensity` (trainable) or a fixed intensity such as
         `HomogeneousIntensity` (then the design's fixed log lambda is used).

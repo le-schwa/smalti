@@ -1,7 +1,8 @@
 """Model building blocks: radial basis, neighbour sums, quadrature, intensity,
 interaction, saturation, hard core, pseudolikelihood, fitting and simulation.
 
-The torch-based names (`LinearInteraction`, `Saturation`, `saturate`,
+The torch-based names (`LinearInteraction`, `EmbeddingInteraction`, `BasisInteraction`,
+`PinnedInteraction`, `Saturation`, `saturate`,
 `GibbsDesign`, `gibbs_design`, `pseudo_nll`, `saturation_report`, `fit`,
 `birth_death`, `GroundMarkIntensity`, `GibbsModel`, `Term`, `Const`,
 `Region`, `Latent`, `loss_terms`, `Ramp`) are imported on first access (PEP 562), so ``import smalti`` does
@@ -20,7 +21,12 @@ from smalti.model.quadrature import Quadrature, quadrature
 
 if TYPE_CHECKING:
     from smalti.model.ground_mark import Const, GibbsModel, GroundMarkIntensity, Region, Term
-    from smalti.model.interaction import LinearInteraction
+    from smalti.model.interaction import (
+        BasisInteraction,
+        EmbeddingInteraction,
+        LinearInteraction,
+        PinnedInteraction,
+    )
     from smalti.model.latent import Latent
     from smalti.model.likelihood import (
         GibbsDesign,
@@ -40,6 +46,9 @@ _LAZY = {
     "Region": "smalti.model.ground_mark",
     "Term": "smalti.model.ground_mark",
     "LinearInteraction": "smalti.model.interaction",
+    "EmbeddingInteraction": "smalti.model.interaction",
+    "BasisInteraction": "smalti.model.interaction",
+    "PinnedInteraction": "smalti.model.interaction",
     "Latent": "smalti.model.latent",
     "loss_terms": "smalti.model.likelihood",
     "Ramp": "smalti.model.training",
@@ -54,7 +63,9 @@ _LAZY = {
 }
 
 __all__ = [
+    "BasisInteraction",
     "Const",
+    "EmbeddingInteraction",
     "GibbsDesign",
     "GibbsModel",
     "GroundMarkIntensity",
@@ -64,6 +75,7 @@ __all__ = [
     "Latent",
     "LinearInteraction",
     "NeighbourSums",
+    "PinnedInteraction",
     "Quadrature",
     "RadialBasis",
     "Ramp",
