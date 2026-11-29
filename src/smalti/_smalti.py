@@ -554,6 +554,14 @@ class Smalti:
 
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # plots
+
+    @property
+    def pl(self) -> _SmaltiPlots:
+        """The plots of `smalti.pl`, with the data of this object filled in."""
+        return _SmaltiPlots(self)
+
     def __repr__(self) -> str:
         fit_pp = self.split.fit
         counts = ", ".join(f"{n} {len(self.split[n].xy):,}" for n in self.split.names)
@@ -577,6 +585,49 @@ class Smalti:
 
 # ----------------------------------------------------------------------
 # helpers
+
+
+class _SmaltiPlots:
+    """`smalti.pl` with the data of a `Smalti` filled in (``sm.pl``); no drawing here."""
+
+    def __init__(self, sm: Smalti) -> None:
+        self._sm = sm
+
+    def pattern(self, **kw):
+        """`smalti.pl.pattern` of ``sm.pattern`` on ``sm.domain``."""
+        from smalti import pl
+
+        return pl.pattern(self._sm.pattern, self._sm.domain, **kw)
+
+    def domain(self, **kw):
+        """`smalti.pl.domain` of ``sm.domain`` with ``sm.pattern``."""
+        from smalti import pl
+
+        return pl.domain(self._sm.domain, self._sm.pattern, **kw)
+
+    def interaction(self, pairs, **kw):
+        """`smalti.pl.interaction` of ``sm.model.interaction`` with ``sm.hard_core``."""
+        from smalti import pl
+
+        return pl.interaction(
+            self._sm.model.interaction, pairs, **({"hard_core": self._sm.hard_core} | kw)
+        )
+
+    def trace(self, **kw):
+        """`smalti.pl.trace` of ``sm.trace_``, the end of the ramp marked for a latent fit.
+
+        Raises
+        ------
+        ValueError
+            Before `Smalti.fit`.
+        """
+        from smalti import pl
+
+        sm = self._sm
+        if sm.trace_ is None:
+            raise ValueError("not fitted yet; call fit() first")
+        select_from = LATENT_RAMP.ready if sm.intensity_kind == "latent" else None
+        return pl.trace(sm.trace_, **({"select_from": select_from} | kw))
 
 
 def _same_basis(a: RadialBasis, b: RadialBasis) -> bool:

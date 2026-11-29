@@ -4958,6 +4958,9 @@ expression = [
     { name = "scanpy", version = "1.12.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*'" },
     { name = "scanpy", version = "1.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
 ]
+plot = [
+    { name = "matplotlib" },
+]
 spatialdata = [
     { name = "spatialdata", version = "0.7.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "spatialdata", version = "0.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -4979,6 +4982,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anndata", marker = "extra == 'anndata'", specifier = ">=0.12.6" },
+    { name = "matplotlib", marker = "extra == 'plot'", specifier = ">=3.11.2" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "pandas", specifier = ">=3.1.0" },
     { name = "scanpy", marker = "extra == 'expression'", specifier = ">=1.11.5" },
@@ -4986,7 +4990,7 @@ requires-dist = [
     { name = "spatialdata", marker = "extra == 'spatialdata'", specifier = ">=0.7.3" },
     { name = "torch", specifier = ">=2.15.0" },
 ]
-provides-extras = ["expression", "anndata", "spatialdata"]
+provides-extras = ["expression", "anndata", "spatialdata", "plot"]
 
 [package.metadata.requires-dev]
 dev = [
