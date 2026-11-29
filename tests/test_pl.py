@@ -426,3 +426,66 @@ def test_import_smalti_loads_no_matplotlib():
         "smalti.pl.CATEGORICAL"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# ----------------------------------------------------------------------
+# interaction_heatmap
+
+
+def _strength_table():
+    from smalti import compare
+
+    pp = make_pattern(3, 4)
+    base = _model(pp)
+    reps = [base]
+    for k in range(3):
+        other = LinearInteraction(pp.vocab, BASIS)
+        rng = np.random.default_rng(10 + k)
+        with __import__("torch").no_grad():
+            other.A.copy_(
+                base.A + 0.05 * __import__("torch").as_tensor(rng.normal(size=base.A.shape))
+            )
+        reps.append(other)
+    return compare.interaction_strength(reps, sizes={"cell": 1.0, "microbe": 0.5})
+
+
+def test_interaction_heatmap():
+    table = _strength_table()
+    ax = pl.interaction_heatmap(table)
+    M = np.asarray(ax.images[0].get_array())
+    np.testing.assert_allclose(M, M.T)
+    names = [t.get_text() for t in ax.get_yticklabels()]
+    cells, mics = names[:3], names[3:]
+    assert set(cells) == {"c0", "c1", "c2"} and set(mics) == {"m0", "m1", "m2", "m3"}
+    for block in (slice(0, 3), slice(3, 7)):  # row_mean: ascending within each block
+        means = np.nanmean(M[block, block], axis=1)
+        assert (np.diff(means) >= 0).all()
+    ax = pl.interaction_heatmap(table, order="table")
+    assert [t.get_text() for t in ax.get_yticklabels()] == [
+        "c0",
+        "c1",
+        "c2",
+        "m0",
+        "m1",
+        "m2",
+        "m3",
+    ]
+    # the stars: each off-diagonal pair twice, the diagonal once
+    starred = table[table.stars != ""]
+    want = sum(1 if a == b else 2 for a, b in zip(starred.mark_a, starred.mark_b))
+    drawn = [t for t in ax.texts if set(t.get_text()) == {"*"}]
+    assert len(drawn) == want > 0
+    assert not [t for t in pl.interaction_heatmap(table, stars=False).texts
+                if set(t.get_text()) == {"*"}]  # fmt: skip
+    # pinned colour scale, and the line between the blocks
+    ax = pl.interaction_heatmap(table, vmax=2.0, linthresh=0.1)
+    norm = ax.images[0].norm
+    assert norm.vmax == 2.0 and norm.vmin == -2.0 and np.isclose(norm.linthresh, 0.1)
+    edges = sorted(
+        {ln.get_ydata()[0] for ln in ax.get_lines() if ln.get_ydata()[0] == ln.get_ydata()[1]}
+    )
+    assert edges == [2.5]
+    ax = pl.interaction_heatmap(table, norm="linear", vmax=2.0)
+    assert type(ax.images[0].norm).__name__ == "TwoSlopeNorm"
+    cb_label = ax.figure.axes[-1].get_ylabel()
+    assert "I_" in cb_label and "rel" in cb_label

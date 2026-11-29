@@ -1,8 +1,8 @@
 """smalti.
 
-`Smalti`, the wrapper for the standard analysis, and `pl`, the plots, are
-imported on first access (PEP 562), so ``import smalti`` loads neither torch
-nor matplotlib.
+`Smalti`, the wrapper for the standard analysis, `pl`, the plots, and
+`compare`, the comparison of interaction curves, are imported on first access
+(PEP 562), so ``import smalti`` loads neither torch nor matplotlib.
 """
 
 from __future__ import annotations
@@ -14,13 +14,13 @@ from smalti import io, model, pp
 from smalti.data import Domain, PointPattern
 
 if TYPE_CHECKING:
-    from smalti import pl
+    from smalti import compare, pl
     from smalti._smalti import Smalti
 
 _LAZY = {"Smalti": "smalti._smalti"}
-_LAZY_MODULES = ("pl",)
+_LAZY_MODULES = ("compare", "pl")
 
-__all__ = ["Domain", "PointPattern", "Smalti", "io", "model", "pl", "pp"]
+__all__ = ["Domain", "PointPattern", "Smalti", "compare", "io", "model", "pl", "pp"]
 
 
 def __getattr__(name: str):

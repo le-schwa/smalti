@@ -144,6 +144,33 @@ class HardCore:
                     "r0 below the minimum of the whole pattern"
                 )
 
+    def pair_r0(self, type_a: tuple[str, str], type_b: tuple[str, str]) -> float | None:
+        """Radius of the exclusion between two types, or None.
+
+        A point of block ``b`` is penalised only for points of the same block
+        closer than ``r0_b`` (`counts`, as `pseudo_nll` uses them), so a pair
+        ``((b, x), (b', y))`` has the radius ``r0_b`` if ``b == b'`` and ``b``
+        has one, and none otherwise (also for two blocks that both have one).
+
+        Parameters
+        ----------
+        type_a, type_b : tuple of (str, str)
+            The types as ``(block, mark)``.
+
+        Returns
+        -------
+        float or None
+
+        Examples
+        --------
+        >>> HardCore({"cell": 8.4}).pair_r0(("cell", "B cells"), ("cell", "T cells"))
+        8.4
+        """
+        if type_a[0] != type_b[0]:
+            return None
+        r0 = self.r0.get(type_a[0])
+        return None if r0 is None else float(r0)
+
     def __repr__(self) -> str:
         radii = ", ".join(f"{b}: {v:g} µm" for b, v in self.r0.items()) or "no blocks"
         return f"HardCore({radii}, penalty {self.penalty:g})"

@@ -553,6 +553,13 @@ class Smalti:
         return out
 
     # ------------------------------------------------------------------
+    # comparison
+
+    def curves(self, r=None) -> pd.DataFrame:
+        """``phi(r)`` of every type pair, from ``sm.hard_core`` on; see `smalti.compare.curves`."""
+        from smalti import compare
+
+        return compare.curves(self, r)
 
     # ------------------------------------------------------------------
     # plots
@@ -628,6 +635,19 @@ class _SmaltiPlots:
             raise ValueError("not fitted yet; call fit() first")
         select_from = LATENT_RAMP.ready if sm.intensity_kind == "latent" else None
         return pl.trace(sm.trace_, **({"select_from": select_from} | kw))
+
+    def interaction_heatmap(self, *, window=None, sizes=None, n_x: int = 400, **kw):
+        """`smalti.pl.interaction_heatmap` of `smalti.compare.interaction_strength` of ``sm``.
+
+        ``window``, ``sizes`` and ``n_x`` go to `interaction_strength` (with
+        ``hard_core=sm.hard_core``), ``**kw`` to the heatmap.
+        """
+        from smalti import compare, pl
+
+        table = compare.interaction_strength(
+            self._sm, window=window, sizes=sizes, hard_core=self._sm.hard_core, n_x=n_x
+        )
+        return pl.interaction_heatmap(table, **kw)
 
 
 def _same_basis(a: RadialBasis, b: RadialBasis) -> bool:
