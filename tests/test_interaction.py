@@ -183,7 +183,7 @@ def test_with_saturation():
     sat_model = LinearInteraction(model.vocab, model.basis, saturation=sat)
     with torch.no_grad():
         sat_model.A.copy_(model.A)
-    n = torch.rand(6, 4, 3) * 5
+    n = torch.rand(6, 4, 3, generator=torch.Generator().manual_seed(0)) * 5  # S > 1 and S < 0
     raw = sat_model.raw(n)
     assert (raw > 1.0).any() and (raw < 0).any()
     assert torch.equal(raw, model(n))
