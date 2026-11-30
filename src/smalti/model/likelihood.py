@@ -505,8 +505,9 @@ def pseudo_nll(model: nn.Module, design: GibbsDesign) -> Tensor:
 
     Notes
     -----
-    The penalties of the model (`GibbsModel.penalty`) are not included; fit
-    with ``pseudo_nll(model, design) + model.penalty()``.
+    The penalties of the model (`GibbsModel.penalty`) are not included. They
+    are on the scale of the summed negative log pseudolikelihood, so fit with
+    ``pseudo_nll(model, design) + model.penalty() / design.n_points``.
 
     A trainable intensity is evaluated once per call, on the points and the
     nodes together (their inputs concatenated), and the result is split. A
@@ -523,8 +524,11 @@ def loss_terms(model: nn.Module, design: GibbsDesign) -> dict[str, Tensor]:
     `Term.loss_terms`, computed on the same evaluation (the same draw of a
     latent field and the ``log lambda`` at the points and nodes of that
     draw); ``"calib"`` is the `mass_calibration` of the intensity when its
-    ``calib_weight`` is > 0; ``"penalty"`` is `GibbsModel.penalty` when it
-    depends on parameters. Combine them with `smalti.model.training.fit` and
+    ``calib_weight`` is > 0; ``"penalty"`` is ``GibbsModel.penalty() /
+    design.n_points`` when it depends on parameters (the penalty is on the
+    scale of the summed negative log pseudolikelihood, the ``"pnll"`` per
+    point; dividing by the number of scored points gives a penalised
+    pseudolikelihood per point, as `Smalti.fit` uses for the Region model). Combine them with `smalti.model.training.fit` and
     ``weights = model.loss_weights``.
 
     Parameters
@@ -566,7 +570,7 @@ def loss_terms(model: nn.Module, design: GibbsDesign) -> dict[str, Tensor]:
     if callable(penalty):
         p = penalty()
         if isinstance(p, Tensor) and p.requires_grad:
-            add("penalty", p)
+            add("penalty", p / max(design.n_points, 1))
     return out
 
 
@@ -596,12 +600,10 @@ def block_counts(design: GibbsDesign) -> Tensor:
 def mass_calibration(design: GibbsDesign, log_lam_quad: Tensor) -> Tensor:
     """``sum_b (log mass_b - log n_b)^2``: the integrated intensity against the counts.
 
-    The calibration term of the reference (st-analysis, ``sivae_loss`` with
-    ``calib_by_block=True``): `block_mass` (the intensity without the
-    interaction, at the offset of ``design``) against the number of scored
-    points ``n_b`` of each block (`block_counts`). 0 when every block's mass
-    equals its count. The mass is floored at 1e-8 before the log, as in the
-    reference.
+    `block_mass` (the intensity without the interaction, at the offset of
+    ``design``) against the number of scored points ``n_b`` of each block
+    (`block_counts`). 0 when every block's mass equals its count. The mass is
+    floored at 1e-8 before the log, so the term stays finite.
 
     Parameters
     ----------

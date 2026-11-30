@@ -94,7 +94,7 @@ def test_log_density_of_one_point_is_the_kernel(quad):
 
 
 def test_log_density_does_not_clip_points_outside_the_nodes(quad):
-    """A point beyond the nodes' bounding box keeps its cell (the reference window holds it)."""
+    """A point beyond the nodes' bounding box keeps its cell (the raster extends to it)."""
     from smalti.model import Quadrature
 
     keep = quad.xy[:, 0] < 150  # nodes up to x = 145

@@ -34,9 +34,8 @@ def subsample(
 
     Two modes, chosen per block:
 
-    - ``n``: keep exactly ``n`` points, drawn without replacement (like
-      ``microbe_points(n_max=...)`` in the reference analysis). A block with
-      at most ``n`` points is kept completely.
+    - ``n``: keep exactly ``n`` points, drawn without replacement. A block
+      with at most ``n`` points is kept completely.
     - ``frac``: keep each point independently with probability ``frac``
       (independent thinning), so the kept count is random.
 

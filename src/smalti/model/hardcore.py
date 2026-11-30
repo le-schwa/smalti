@@ -179,3 +179,74 @@ class HardCore:
         unknown = [b for b in self.r0 if b not in pattern.blocks]
         if unknown:
             raise ValueError(f"unknown blocks {unknown}; blocks are {list(pattern.blocks)}")
+
+
+def hard_core_mask(vocab, basis, hard_core: HardCore | None, rule: str = "centre") -> np.ndarray:
+    """Which coefficients of the interaction are free, given the hard core of each pair.
+
+    Below ``r0`` no pair of a hard-core pair is ever observed, so a bump that
+    lies inside the hard core is determined only by its tail beyond ``r0``,
+    i.e. poorly. The mask fixes such coefficients at 0 for the pairs with a
+    hard core (`HardCore.pair_r0`); pairs without one (e.g. every pair with a
+    microbe in the Ntekas data) keep all bumps. Pass it as ``coef_mask`` of an
+    interaction, or use ``Smalti(..., mask_hard_core=True)``.
+
+    Parameters
+    ----------
+    vocab : sequence of (str, str)
+        Types as ``(block, mark)``, in the order of the interaction.
+    basis : RadialBasis
+        The basis of the interaction.
+    hard_core : HardCore or None
+        The exclusion radii; None gives an all-True mask.
+    rule : {"centre", "half_width"}
+        ``"centre"``: bump ``k`` is fixed if its centre ``c_k < r0``.
+        ``"half_width"``: fixed if ``c_k + w_k / 2 < r0`` (fixes fewer bumps).
+
+    Returns
+    -------
+    np.ndarray
+        (K, T, T) bool, True where a coefficient is free, symmetric in the
+        last two axes.
+
+    Raises
+    ------
+    ValueError
+        If ``rule`` is unknown, or a pair would have no free bump left.
+
+    Notes
+    -----
+    The mask lives here, not in `smalti.model.interaction`: it is a property
+    of the hard core (which pairs have one, and its radius) applied to a
+    basis, and the interaction knows nothing of the hard core.
+
+    Examples
+    --------
+    >>> basis = RadialBasis.quadratic(120.0, 8)   # centres 0, 2.4, 9.8, ... µm
+    >>> m = hard_core_mask([("cell", "A"), ("microbe", "x")], basis, HardCore({"cell": 8.4}))
+    >>> m[:, 0, 0]          # cell x cell: the bumps at 0 and 2.4 µm are fixed
+    array([False, False,  True,  True,  True,  True,  True,  True])
+    >>> m[:, 0, 1].all()    # cell x microbe: no hard core, all free
+    True
+    """
+    if rule not in ("centre", "half_width"):
+        raise ValueError(f"rule must be 'centre' or 'half_width', got {rule!r}")
+    vocab = [tuple(t) for t in vocab]
+    k, t = basis.n_basis, len(vocab)
+    mask = np.ones((k, t, t), dtype=bool)
+    if hard_core is None:
+        return mask
+    reach = basis.centres + (basis.widths / 2 if rule == "half_width" else 0.0)
+    for i, a in enumerate(vocab):
+        for j in range(i, t):
+            r0 = hard_core.pair_r0(a, vocab[j])
+            if r0 is None:
+                continue
+            free = reach >= r0
+            if not free.any():
+                raise ValueError(
+                    f"every bump of {a} x {vocab[j]} lies inside its hard core "
+                    f"(r0 = {r0:g} µm, rule {rule!r})"
+                )
+            mask[:, i, j] = mask[:, j, i] = free
+    return mask

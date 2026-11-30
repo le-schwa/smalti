@@ -19,8 +19,9 @@ from smalti.data.domain import Domain
 from smalti.data.pattern import PointPattern
 from smalti.model.basis import RadialBasis
 from smalti.model.ground_mark import GibbsModel, GroundMarkIntensity, Region
-from smalti.model.hardcore import HardCore
+from smalti.model.hardcore import HardCore, hard_core_mask
 from smalti.model.interaction import (
+    PENALTIES,
     BasisInteraction,
     EmbeddingInteraction,
     LinearInteraction,
@@ -94,11 +95,24 @@ class Smalti:
     latent_kw : mapping, optional
         Keyword arguments of `Latent`, over the defaults ``mark_siren_w0=5``,
         ``mark_ce_weight=20``, ``class_balanced=True``. ``private_dims`` is
-        not a default, it is specific to a dataset (st-analysis uses
+        not a default, it is specific to a dataset (on the Ntekas data
         ``{"microbe": 16}`` with ``private_hidden=(32,)``).
     calib_weight : float, optional
         Mass calibration weight of `GroundMarkIntensity`; default 1.0 for
         ``"latent"``, 0 for ``"region"``.
+    ridge, group, smooth, ridge_curve, group_curve : float
+        Penalty strengths on the interaction curves, >= 0; 0 (none) by
+        default. Passed to the interaction (see `BasisInteraction.penalty`);
+        for an interaction object set them on the object instead. The fit
+        minimises ``pseudo_nll + penalty / n_fit`` with ``n_fit`` the number
+        of points in the fit part, so a strength means the same for any
+        number of points.
+    mask_hard_core : bool or {"centre", "half_width"}
+        Fix at 0 the coefficients of the bumps inside the hard core of each
+        pair with one (`hard_core_mask`; True means ``"centre"``); pairs
+        without a hard core keep all bumps. False (default): no mask. Needs
+        ``hard_core``; for an interaction object set ``coef_mask`` on it
+        instead.
     seed : int
         Seed of the split (if drawn), of the model's initial weights (built
         inside ``torch.random.fork_rng`` after ``torch.manual_seed(seed)``) and
@@ -151,6 +165,12 @@ class Smalti:
         spacing_um: float = 20.0,
         latent_kw: Mapping | None = None,
         calib_weight: float | None = None,
+        ridge: float = 0.0,
+        group: float = 0.0,
+        smooth: float = 0.0,
+        ridge_curve: float = 0.0,
+        group_curve: float = 0.0,
+        mask_hard_core: bool | Literal["centre", "half_width"] = False,
         seed: int = 0,
     ) -> None:
         if intensity not in ("region", "latent"):
@@ -177,6 +197,29 @@ class Smalti:
             )
         if isinstance(interaction, PinnedInteraction):
             raise TypeError("pass the unpinned interaction and use Smalti.pin")
+        self._penalty_kw = dict(
+            zip(PENALTIES, (ridge, group, smooth, ridge_curve, group_curve), strict=True)
+        )
+        if isinstance(interaction, BasisInteraction) and any(self._penalty_kw.values()):
+            raise ValueError(
+                f"{', '.join(PENALTIES)} are for interaction='embedding' or 'linear'; "
+                "set them on the interaction object instead"
+            )
+        if mask_hard_core is True:
+            mask_hard_core = "centre"
+        if mask_hard_core not in (False, "centre", "half_width"):
+            raise ValueError(
+                f"mask_hard_core must be True, False, 'centre' or 'half_width', "
+                f"got {mask_hard_core!r}"
+            )
+        if mask_hard_core and hard_core is None:
+            raise ValueError("mask_hard_core needs a hard_core")
+        if mask_hard_core and isinstance(interaction, BasisInteraction):
+            raise ValueError(
+                "mask_hard_core is for interaction='embedding' or 'linear'; "
+                "set coef_mask on the interaction object instead"
+            )
+        self.mask_hard_core = mask_hard_core
 
         self.pattern = pattern
         self.domain = domain
@@ -267,7 +310,18 @@ class Smalti:
 
     def _make_interaction(self, kind: str) -> BasisInteraction:
         cls = EmbeddingInteraction if kind == "embedding" else LinearInteraction
-        return cls(self.split.fit.vocab, self.basis, saturation=self.saturation)
+        mask = None
+        if self.mask_hard_core:
+            mask = hard_core_mask(
+                self.split.fit.vocab, self.basis, self.hard_core, rule=self.mask_hard_core
+            )
+        return cls(
+            self.split.fit.vocab,
+            self.basis,
+            saturation=self.saturation,
+            coef_mask=mask,
+            **self._penalty_kw,
+        )
 
     def design(self, part: str) -> GibbsDesign:
         """The `gibbs_design` of one part of the split, built on first use and cached.
@@ -293,15 +347,37 @@ class Smalti:
     # fit and evaluation
 
     def fit(
-        self, epochs: int = 500, lr: float = 0.01, *, log_every: int = 0, **fit_kw
+        self,
+        epochs: int = 500,
+        lr: float = 0.01,
+        *,
+        early_stopping: bool = True,
+        log_every: int = 0,
+        **fit_kw,
     ) -> pd.DataFrame:
         """Fit interaction and intensity jointly, early stopping on ``"val"``.
 
         ``torch.manual_seed(seed)``, then `fit`. Region: loss ``pseudo_nll +
-        penalty``. Latent: the named `loss_terms` with ``model.loss_weights``,
-        the PNLL ramped in by ``Ramp(150, 150, 1.0)`` and the epoch selected
-        from the end of the ramp on. ``fit_kw`` go to `fit` and override these
-        defaults (e.g. ``pp_weight``, ``select_from``).
+        penalty / n_fit`` (``n_fit`` points in the fit part). Latent: the
+        named `loss_terms` (which divide the penalty the same way) with
+        ``model.loss_weights``, the PNLL ramped in by ``Ramp(150, 150, 1.0)``
+        and the epoch selected from the end of the ramp on. ``fit_kw`` go to
+        `fit` and override these defaults (e.g. ``pp_weight``,
+        ``select_from``).
+
+        Parameters
+        ----------
+        epochs : int
+            Number of Adam steps.
+        lr : float
+            Learning rate.
+        early_stopping : bool
+            True (default): keep the parameters of the epoch with the smallest
+            ``"val"`` PNLL. False: keep those of the last epoch
+            (``restore_best=False``); the trace then marks the last epoch as
+            selected.
+        log_every : int
+            Print a line every ``log_every`` epochs; 0 prints nothing.
 
         Returns
         -------
@@ -311,6 +387,8 @@ class Smalti:
         model = self.model
         d_fit, d_val = self.design("fit"), self.design("val")
         kw: dict = {"lr": lr, "epochs": epochs, "log_every": log_every}
+        if not early_stopping:
+            kw["restore_best"] = False
         if self.intensity_kind == "latent":
             kw |= {
                 "weights": model.loss_weights,
@@ -323,10 +401,14 @@ class Smalti:
         else:
 
             def loss():
-                return pseudo_nll(model, d_fit) + model.penalty()
+                return pseudo_nll(model, d_fit) + model.penalty() / max(d_fit.n_points, 1)
 
         torch.manual_seed(self.seed)
-        self.trace_ = fit(model, loss, lambda: pseudo_nll(model, d_val), **(kw | fit_kw))
+        kw |= fit_kw
+        trace = fit(model, loss, lambda: pseudo_nll(model, d_val), **kw)
+        if not kw.get("restore_best", True):
+            trace["best"] = trace.epoch == trace.epoch.max()  # the parameters kept
+        self.trace_ = trace
         return self.trace_
 
     def pnll(self, parts: Sequence[str] | None = None) -> dict[str, float]:
@@ -431,6 +513,9 @@ class Smalti:
         else:
             raise NotImplementedError(f"cannot save a {type(base).__name__} interaction")
         inter["saturation"] = _sat_dict(base.saturation)
+        inter |= base.penalty_strengths
+        mask = base._mask_array()
+        inter["coef_mask"] = None if mask is None else torch.as_tensor(mask)
         cov = self.covariates
         state = {
             "format": _FORMAT,
@@ -467,6 +552,7 @@ class Smalti:
                 "latent_kw": _plain(self.latent_kw),
                 "calib_weight": self.calib_weight,
                 "seed": self.seed,
+                "mask_hard_core": self.mask_hard_core,
             },
             "covariates": None
             if cov is None
@@ -508,13 +594,17 @@ class Smalti:
                             s["basis"]["r_max"])  # fmt: skip
         it = s["interaction"]
         sat = _sat_from(it["saturation"])
+        pen = {k: float(it.get(k, 0.0)) for k in PENALTIES}  # 0 where an old file has none
+        mask = it.get("coef_mask")  # None in old files: no mask
+        pen["coef_mask"] = None if mask is None else mask.numpy()
         if it["class"] == "linear":
-            inter = LinearInteraction(split.fit.vocab, basis, saturation=sat)
+            inter = LinearInteraction(split.fit.vocab, basis, saturation=sat, **pen)
         else:
             inter = EmbeddingInteraction(
                 split.fit.vocab,
                 basis,
                 saturation=sat,
+                **pen,
                 embed_dim=it["embed_dim"],
                 hidden_pair=tuple(it["hidden_pair"]),
                 seed=it["seed"],
@@ -544,6 +634,7 @@ class Smalti:
             seed=s["seed"],
         )
         out.interaction_kind = it["class"]
+        out.mask_hard_core = s.get("mask_hard_core", False)
         out._base.load_state_dict(state["interaction_state"])
         out.model.intensity.load_state_dict(state["intensity_state"])
         if state["trace"] is not None:
@@ -578,7 +669,9 @@ class Smalti:
                 f"Smalti({self.pattern.n:,} points, {fit_pp.n_types} types in "
                 f"{len(fit_pp.blocks)} blocks; split {counts})"
             ),
-            f"  intensity {self.intensity_kind}, {inter}, {self.saturation}",
+            f"  intensity {self.intensity_kind}, {inter}, {self.saturation}"
+            + self._base._repr_penalty()
+            + (f", hard-core mask ({self.mask_hard_core})" if self.mask_hard_core else ""),
         ]
         if self.trace_ is None:
             lines.append("  not fitted")

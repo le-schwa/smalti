@@ -25,8 +25,7 @@ class Ramp:
     """Weight of the PNLL over the epochs: 0 in a warm-up, then a linear ramp.
 
     ``alpha(e) = 0`` for ``e < warmup``, ``weight * (e - warmup) / ramp``
-    during the ramp and ``weight`` from ``warmup + ramp`` on
-    (``SivaeParams.alpha_at`` in the reference); ``ramp = 0`` jumps to
+    during the ramp and ``weight`` from ``warmup + ramp`` on; ``ramp = 0`` jumps to
     ``weight`` at ``warmup``. During the warm-up only the other loss terms
     train (for a latent field: the autoencoder).
 
@@ -94,7 +93,7 @@ def fit(
     weights are free and many (``K * T * (T + 1) / 2``); the validation loss
     stops the fit before poorly determined weights drift far from 0.
     ``weight_decay`` is Adam's L2 penalty on all parameters (0 by default, as
-    in the reference fits). Only recorded epochs ``>= select_from`` can be
+    in the workshop paper, Schwarzmeier & Müller, 2026). Only recorded epochs ``>= select_from`` can be
     selected; with ``select_from`` past every recorded epoch, or without
     ``loss_val``, the model keeps its last parameters.
 
@@ -104,9 +103,9 @@ def fit(
     term_k`` over the other entries, with ``alpha = pp_weight`` (a `Ramp`;
     1 if None) and ``weights`` (1 for a name not given; usually
     ``model.loss_weights``). Every term is recorded unweighted, plus
-    ``alpha`` and the weighted total ``loss``. For a latent field the
-    reference selects only from the end of the ramp on (``select_from =
-    ramp.ready``): before it the PNLL is not, or not fully, trained.
+    ``alpha`` and the weighted total ``loss``. For a latent field select
+    only from the end of the ramp on (``select_from = ramp.ready``): before
+    it the PNLL is not, or not fully, trained.
 
     Parameters
     ----------
@@ -115,8 +114,9 @@ def fit(
     loss_fit : callable
         No-argument function returning the scalar training loss, e.g.
         ``lambda: pseudo_nll(model, design_fit)``; with a `GibbsModel`,
-        ``lambda: pseudo_nll(model, design_fit) + model.penalty()``, since
-        `pseudo_nll` does not include the penalties. Or a dict of named
+        ``lambda: pseudo_nll(model, design_fit) + model.penalty() /
+        design_fit.n_points``, since `pseudo_nll` (per point) does not include
+        the penalties (on the scale of the summed pseudolikelihood). Or a dict of named
         terms with ``"pnll"`` (see above).
     loss_val : callable, optional
         No-argument function returning the scalar validation loss; evaluated

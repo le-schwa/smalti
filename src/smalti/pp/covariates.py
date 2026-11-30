@@ -2,11 +2,11 @@
 
 A `Covariates` holds per-node channels such as smoothed expression principal
 components, a local log point density or a signed distance to a compartment
-boundary. They follow the encoder input of the reference (st-analysis,
-``sivae.encoder_input`` with ``encoder_input="expression"`` and
-``use_depth=True``): `expression_pcs` is ``neural_cox.expression_fields``,
-`log_density` is ``latent_joint.local_log_density`` and `signed_distance` is
-the depth ``t`` of ``geometry.build_geometry`` read at the nodes.
+boundary: `expression_pcs` smooths principal components of host
+expression onto the nodes, `log_density` gives the log of a smoothed point
+count of one block and `signed_distance` the signed depth relative to a
+compartment boundary. Together they are the encoder input of the latent field
+of the workshop paper (Schwarzmeier & Müller, 2026).
 
 **Builders that smooth points must be given the fit split only.** Every such
 channel is a function of the points it is built from; built from the whole
@@ -15,8 +15,8 @@ held-out score becomes optimistic by an unknown amount. This is a correctness
 requirement, not a modelling preference.
 
 The builders return raw values; `Covariates.standardise` scales each channel
-to mean 0 and sd 1 over the nodes, as the reference does once on the
-concatenated channels.
+to mean 0 and sd 1 over the nodes, once on all channels together, so that
+channels of different units enter the encoder on one scale.
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ class Covariates:
         """Every channel to mean 0 and sd 1 over the nodes.
 
         The sd is the population sd (``ddof=0``) floored at 1e-8, so a
-        constant channel becomes 0 instead of NaN, as in the reference.
+        constant channel becomes 0 instead of NaN.
         """
         mu, sd = self.values.mean(axis=0), self.values.std(axis=0)
         return Covariates((self.values - mu) / np.maximum(sd, _SD_FLOOR), self.names, self.quad)
@@ -91,9 +91,9 @@ class Covariates:
     def at(self, xy: np.ndarray) -> np.ndarray:
         """(n, F) values of the nearest node at each location.
 
-        For a location inside the cell of a node this is that node, the
-        lookup of the reference (``Covariates.at``). Where the reference finds
-        no node in the cell and returns 0, this returns the nearest node.
+        For a location inside the cell of a node this is that node. A
+        location in a cell without a node gets the nearest node, so every
+        location has the values of an actual node.
         """
         xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
         _, idx = cKDTree(self.quad.xy).query(xy)
@@ -155,21 +155,19 @@ def log_density(
 ) -> Covariates:
     """``log1p`` of the Gaussian-smoothed point count of one block at the nodes.
 
-    As ``latent_joint.blurred_counts`` + ``local_log_density`` of the
-    reference: the block's points are binned into the raster of the nodes
+    The block's points are binned into the raster of the nodes
     (cells of ``quad.spacing_um`` centred on the nodes), the counts are
     blurred with ``scipy.ndimage.gaussian_filter`` (``sigma = bandwidth_um /
     spacing``, ``mode="constant"``) on the full raster, summed over the types
     and read at the nodes. Every point counts 1, point weights are ignored.
 
-    The raster is the bounding box of the nodes extended to every point.
-    The reference's raster is its window, the bounding box of all points, so
-    no point is ever clipped there; a raster of the nodes alone would clip
+    The raster is the bounding box of the nodes extended to every point,
+    so no point is ever clipped; a raster of the nodes alone would clip
     points whose cell has no node (its centre outside the support) onto the
     edge and move them. With ``mode="constant"`` the extent of the raster
-    does not change the result otherwise. The reference blurs every type and
-    sums afterwards; the filter is linear, so blurring the total is the
-    same.
+    does not change the result otherwise. The filter is linear, so blurring
+    the total count is the same as blurring every type and summing
+    afterwards.
 
     **Pass the fit split only** (see the module docstring).
 
@@ -184,8 +182,8 @@ def log_density(
     bandwidth_um : float
         Kernel sd in µm, > 0.
     name : str, optional
-        Channel name, ``"<block>:logdens"`` by default (the reference calls
-        the microbe channel ``"mic:logdens"``).
+        Channel name, ``"<block>:logdens"`` by default (e.g.
+        ``"mic:logdens"`` for a shorter microbe channel).
 
     Returns
     -------
@@ -219,23 +217,16 @@ def signed_distance(
 ) -> Covariates:
     """Signed distance in µm to the boundary of a compartment, at the nodes.
 
-    As the depth ``t`` of ``geometry.build_geometry`` in the reference:
-    ``t = EDT(inside)`` on the compartment's pixels and ``-EDT(outside)``
+    The depth ``t = EDT(inside)`` on the compartment's pixels and ``-EDT(outside)``
     elsewhere (``scipy.ndimage.distance_transform_edt`` on the domain
     raster), times ``px_um``; positive inside (``t > 0`` in the lumen).
 
-    There is no halo. The reference keeps ``t`` only within 60 µm of the
-    observed body and fills the rest from the nearest kept cell, because its
-    quadrature covers the whole bounding box; a smalti quadrature has nodes
-    on the support only, so every node must lie on a pixel of the observed
-    body (``domain.mask()``), and this is checked.
+    There is no halo: a smalti quadrature has nodes on the support only,
+    so ``t`` is needed only on the observed body, and every node must lie on
+    a pixel of it (``domain.mask()``); this is checked.
 
-    Differences to the reference that cannot be avoided: the reference
-    computes the transform on its geometry raster, whose edge counts as "no
-    pixel"; here it runs on the domain raster, which may be larger, so a
-    compartment that touches the edge of the geometry raster can have
-    smaller distances inside. Nodes are read by pixel lookup (`Domain`
-    conventions, the truncation of the reference).
+    The transform runs on the domain raster. Nodes are read by pixel lookup
+    (`Domain` conventions).
 
     Parameters
     ----------
@@ -246,7 +237,7 @@ def signed_distance(
     compartment : str
         Compartment whose boundary defines the distance.
     name : str
-        Channel name, ``"depth_t"`` as in the reference.
+        Channel name; ``"depth_t"``.
 
     Returns
     -------
@@ -285,7 +276,7 @@ def _kernel_smooth(
     """Nadaraya-Watson smoothing of ``values`` (n, D) at ``x`` onto ``where`` (M, 2).
 
     Gaussian weights, truncated at ``cutoff`` sds; a location with no point in
-    reach gets the global mean of ``values`` (``neural_cox._kernel_smooth``).
+    reach gets the global mean of ``values``.
     """
     out = np.tile(values.mean(axis=0), (len(where), 1))
     pairs = cKDTree(x).query_ball_point(where, bandwidth_um * cutoff)
@@ -329,8 +320,8 @@ def expression_pcs(
 ) -> Covariates:
     """Principal components of host gene expression, smoothed onto the nodes.
 
-    Exactly the scanpy steps of ``neural_cox.expression_fields`` in the
-    reference, on the rows of ``adata`` that are the points of ``cells``
+    The standard scanpy preprocessing, on the rows of ``adata`` that are the
+    points of ``cells``
     (``adata[cells.point_id]``, in the order of ``cells``):
     ``normalize_total(target_sum=1e4)``, ``log1p``,
     ``highly_variable_genes(n_top_genes, flavor="seurat")``, the highly

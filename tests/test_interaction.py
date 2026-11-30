@@ -199,7 +199,7 @@ def test_with_saturation():
 
 
 # ----------------------------------------------------------------------
-# EmbeddingInteraction (the reference's interaction)
+# EmbeddingInteraction
 
 E_LABELS = np.array([[1, 1, 0, 0], [1, 1, 2, 2], [0, 0, 2, 2], [-1, -1, -1, -1]])
 E_NAMES = {1: "tissue", 2: "lumen"}
@@ -256,11 +256,11 @@ def test_embedding_starts_at_zero(scene):
     assert got.item() == want.item()
 
 
-def test_embedding_matches_the_reference_initialisation():
+def test_embedding_initialisation_is_fixed():
     state = torch.random.get_rng_state()
     model = EmbeddingInteraction(E_VOCAB, E_BASIS)  # seed 2
     assert torch.equal(torch.random.get_rng_state(), state)  # global RNG untouched
-    torch.manual_seed(2)  # neural_gibbs.Interaction.__init__, verbatim order
+    torch.manual_seed(2)  # the fixed initialisation order of EmbeddingInteraction
     embed = torch.nn.Embedding(4, 8)
     torch.nn.init.normal_(embed.weight, std=0.5)
     first = torch.nn.Linear(16, 32)

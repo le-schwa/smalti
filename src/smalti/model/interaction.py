@@ -13,7 +13,7 @@ module holds ``theta`` and evaluates ``S``; it estimates nothing.
 
 Two interactions share this interface (`BasisInteraction`): `LinearInteraction`
 with a free symmetric table ``theta``, and `EmbeddingInteraction`, the
-reference's parametrisation (st-analysis, ``neural_gibbs.Interaction``), where
+parametrisation of the workshop paper (Schwarzmeier & Müller, 2026), where
 ``theta`` comes from mark embeddings and a small pair network.
 `PinnedInteraction` wraps either and fixes single curves ``phi`` at given radii.
 """
@@ -29,6 +29,45 @@ from torch import Tensor, nn
 from smalti.data.pattern import Vocab, _check_vocab, _normalise_vocab
 from smalti.model.basis import RadialBasis
 from smalti.model.saturation import Saturation
+
+#: keeps the gradient of the group penalties finite at a zero curve
+_GROUP_EPS = 1e-12
+#: points of the trapezoidal rule for ``G`` and ``Omega`` on ``[0, r_max]``
+_GRAM_POINTS = 4001
+#: the penalty strengths of `BasisInteraction`, in this order
+PENALTIES = ("ridge", "group", "smooth", "ridge_curve", "group_curve")
+
+
+def _trapezoid_gram(basis: RadialBasis, values) -> np.ndarray:
+    """(K, K) float64 ``int_0^r_max f_k(r) f_l(r) dr`` for ``f = values(r)`` (n, K).
+
+    Trapezoidal rule on ``_GRAM_POINTS`` points of ``[0, r_max]``; the one grid
+    of the Gram matrix ``G`` and the roughness ``Omega``.
+    """
+    r = np.linspace(0.0, basis.r_max, _GRAM_POINTS)
+    f = values(r)
+    w = np.full(r.size, r[1] - r[0])
+    w[[0, -1]] /= 2
+    return f.T @ (w[:, None] * f)
+
+
+def _gram(basis: RadialBasis) -> np.ndarray:
+    """(K, K) float64 ``G_kl = int_0^r_max B_k(r) B_l(r) dr``, so ``m^T G m = int phi^2 dr``."""
+    return _trapezoid_gram(basis, basis)
+
+
+def _roughness(basis: RadialBasis) -> np.ndarray:
+    """(K, K) float64 ``Omega_kl = int_0^r_max B_k''(r) B_l''(r) dr`` (trapezoidal rule).
+
+    ``B_k'' = B_k * ((r - c_k)^2 / w_k^4 - 1 / w_k^2)`` for the Gaussian bumps,
+    zero beyond ``r_max`` as the bumps themselves.
+    """
+
+    def second(r):
+        z = (r[:, None] - basis.centres) / basis.widths
+        return basis(r) * (z**2 - 1.0) / basis.widths**2
+
+    return _trapezoid_gram(basis, second)
 
 
 class BasisInteraction(nn.Module):
@@ -53,11 +92,22 @@ class BasisInteraction(nn.Module):
     saturation : Saturation, optional
         Upper bound on the finished sum ``S``; None (the default) leaves ``S``
         unbounded.
+    ridge, group, smooth, ridge_curve, group_curve : float
+        Strengths of the penalties on the curves, finite and >= 0; 0 (no
+        penalty) by default. See `penalty`.
+    coef_mask : np.ndarray, optional
+        (K, T, T) bool, symmetric in the last two axes: True where a
+        coefficient is free, False where it is fixed at 0 (e.g.
+        `smalti.model.hard_core_mask`, the bumps inside the hard core of a
+        pair). None (default): all free. `theta` is the unmasked weights times
+        the mask, so the fixed coefficients are exactly 0 and get no gradient.
 
     Raises
     ------
     ValueError
-        If ``vocab`` is not a valid vocabulary.
+        If ``vocab`` is not a valid vocabulary, a penalty strength is
+        negative or not finite, or ``coef_mask`` is not a symmetric (K, T, T)
+        bool array.
     TypeError
         If ``basis`` is not a `RadialBasis` or ``saturation`` is neither None
         nor a `Saturation`.
@@ -69,6 +119,11 @@ class BasisInteraction(nn.Module):
     model: `pseudo_nll` adds its penalty to the output of `forward`, after the
     saturation, so that the bound never caps the exclusion. `profile` stays
     the unsaturated ``phi`` without hard core.
+
+    The penalties act on each curve (unordered pair) separately, so a pair
+    the data determine poorly is pulled towards 0 while a well determined
+    one keeps its shape; this is their difference to early stopping, which
+    stops all curves at the same epoch.
     """
 
     def __init__(
@@ -77,6 +132,12 @@ class BasisInteraction(nn.Module):
         basis: RadialBasis,
         *,
         saturation: Saturation | None = None,
+        ridge: float = 0.0,
+        group: float = 0.0,
+        smooth: float = 0.0,
+        ridge_curve: float = 0.0,
+        group_curve: float = 0.0,
+        coef_mask: np.ndarray | None = None,
     ) -> None:
         super().__init__()
         vocab = _normalise_vocab(vocab)
@@ -87,15 +148,55 @@ class BasisInteraction(nn.Module):
             raise TypeError(
                 f"saturation must be a Saturation or None, got {type(saturation).__name__}"
             )
+        given = (ridge, group, smooth, ridge_curve, group_curve)
+        strengths = {}
+        for name, v in zip(PENALTIES, given):
+            v = float(v)
+            if not (np.isfinite(v) and v >= 0):
+                raise ValueError(f"{name} must be finite and >= 0, got {v!r}")
+            strengths[name] = v
         self.vocab: Vocab = vocab
         self.basis = basis
         self.saturation = saturation
         self.n_types = len(vocab)
         self.n_basis = basis.n_basis
+        self.ridge = strengths["ridge"]
+        self.group = strengths["group"]
+        self.smooth = strengths["smooth"]
+        self.ridge_curve = strengths["ridge_curve"]
+        self.group_curve = strengths["group_curve"]
+        # Omega_kl = int_0^r_max B_k'' B_l'' dr, so that m^T Omega m = int phi''^2 dr,
+        # and G_kl = int_0^r_max B_k B_l dr, so that m^T G m = int phi^2 dr; not in
+        # the state dict, they follow from the basis
+        self.register_buffer("omega", torch.as_tensor(_roughness(basis)), persistent=False)
+        self.register_buffer("gram", torch.as_tensor(_gram(basis)), persistent=False)
+        iu = torch.triu_indices(self.n_types, self.n_types)
+        self.register_buffer("pair_rows", iu[0], persistent=False)
+        self.register_buffer("pair_cols", iu[1], persistent=False)
+        if coef_mask is not None:
+            coef_mask = np.asarray(coef_mask)
+            shape = (self.n_basis, self.n_types, self.n_types)
+            if coef_mask.dtype != bool or coef_mask.shape != shape:
+                raise ValueError(
+                    f"coef_mask must be a bool array of shape {shape}, got "
+                    f"{coef_mask.dtype} {coef_mask.shape}"
+                )
+            if not np.array_equal(coef_mask, coef_mask.transpose(0, 2, 1)):
+                raise ValueError("coef_mask must be symmetric in the last two axes")
+            coef_mask = torch.as_tensor(coef_mask.copy())
+        # not in the state dict: it follows from the settings (e.g. the hard core)
+        self.register_buffer("coef_mask", coef_mask, persistent=False)
+
+    def _theta(self) -> Tensor:
+        """(K, T, T) unmasked weights, symmetric in the last two axes; set by a subclass."""
+        raise NotImplementedError
 
     def theta(self) -> Tensor:
-        """(K, T, T) weights, symmetric in the last two axes."""
-        raise NotImplementedError
+        """(K, T, T) weights, symmetric in the last two axes; 0 where ``coef_mask`` is False."""
+        th = self._theta()
+        if self.coef_mask is None:
+            return th
+        return th * self.coef_mask.to(th.dtype)  # out of place: no gradient where fixed
 
     @property
     def n_free(self) -> int:
@@ -182,21 +283,103 @@ class BasisInteraction(nn.Module):
         b = torch.as_tensor(self.basis(r), dtype=theta.dtype, device=theta.device)
         return torch.einsum("rk,kct->rct", b, theta).cpu().numpy()
 
-    def penalty(self) -> Tensor:
-        """0-dim float64 penalty on ``theta``; 0 (no regulariser yet).
+    def _mask_array(self) -> np.ndarray | None:
+        """``coef_mask`` as a numpy bool array, or None."""
+        return None if self.coef_mask is None else self.coef_mask.cpu().numpy().copy()
 
-        Callers add it to the data term, ``pseudo_nll(...) + model.penalty()``.
+    @property
+    def penalty_strengths(self) -> dict[str, float]:
+        """The penalty strengths, ``{name: value}`` in the order of `PENALTIES`."""
+        return {name: getattr(self, name) for name in PENALTIES}
+
+    @property
+    def has_penalty(self) -> bool:
+        """Whether any penalty strength is > 0."""
+        return any(v > 0 for v in self.penalty_strengths.values())
+
+    def penalty(self) -> Tensor:
+        """0-dim float64 penalty on the curves, summed over the unordered pairs.
+
+        With ``m = theta[:, c, t]`` the coefficients of one pair ``c <= t``
+        (the diagonal once),
+
+            ridge       * sum_{c<=t} sum_k m_k^2
+          + group       * sum_{c<=t} sqrt(sum_k m_k^2 + eps)
+          + smooth      * sum_{c<=t} m^T Omega m
+          + ridge_curve * sum_{c<=t} m^T G m
+          + group_curve * sum_{c<=t} sqrt(m^T G m + eps),
+
+        with ``Omega_kl = int_0^r_max B_k''(r) B_l''(r) dr`` and ``G_kl =
+        int_0^r_max B_k(r) B_l(r) dr``, so ``m^T Omega m = int_0^r_max
+        phi''(r)^2 dr`` and ``m^T G m = int_0^r_max phi(r)^2 dr`` per pair (both
+        with the trapezoidal rule on 4001 points, ``B''`` analytic; ``G`` is
+        the Gram matrix of `PinnedInteraction` and the norm of
+        `smalti.compare.compare_curves`). ``eps = 1e-12`` keeps the gradient of
+        the group terms finite at 0.
+
+        ``ridge`` and ``group`` measure a curve by its coefficients, every
+        bump alike, although the bumps differ in width (narrow at small
+        ``r``, wide at large ``r``) and overlap. ``ridge_curve`` and
+        ``group_curve`` measure the curve itself, ``int phi^2 dr``,
+        independent of the widths and the overlap: two overlapping bumps with
+        opposite coefficients are large for ``ridge`` but small for
+        ``ridge_curve``, and a wide bump counts more than a narrow one with
+        the same coefficient.
+
+        The penalty is on the scale of the summed negative log
+        pseudolikelihood, not of the per-point `pseudo_nll`: the loss is
+        ``pseudo_nll(model, design) + model.penalty() / design.n_points``
+        (what `Smalti.fit` and `loss_terms` do), so that a strength means the
+        same for any number of points.
+
+        Returns
+        -------
+        Tensor
+            0-dim float64; differentiable in the parameters if a strength is
+            > 0, otherwise a constant 0 (and ``theta`` is not evaluated).
+
+        Notes
+        -----
+        The group terms (a group lasso over the K coefficients of a curve,
+        or in the norm of the curve) make poorly determined curves small, but
+        with Adam not exactly 0; exact zeros need a proximal step, which `fit`
+        does not take.
         """
-        return torch.zeros((), dtype=torch.float64, device=self._param().device)
+        if not self.has_penalty:
+            return torch.zeros((), dtype=torch.float64, device=self._param().device)
+        theta = self.theta().double()
+        m = theta[:, self.pair_rows, self.pair_cols]  # (K, P), one column per pair c <= t
+        sq = (m * m).sum(dim=0)  # (P,)
+        total = torch.zeros((), dtype=torch.float64, device=theta.device)
+        if self.ridge > 0:
+            total = total + self.ridge * sq.sum()
+        if self.group > 0:
+            total = total + self.group * torch.sqrt(sq + _GROUP_EPS).sum()
+        if self.smooth > 0:
+            omega = self.omega.to(dtype=torch.float64, device=theta.device)
+            total = total + self.smooth * torch.einsum("kp,kl,lp->", m, omega, m)
+        if self.ridge_curve > 0 or self.group_curve > 0:
+            gram = self.gram.to(dtype=torch.float64, device=theta.device)
+            # int phi^2 dr per pair; >= 0 up to rounding, clamped for the square root
+            q = torch.einsum("kp,kl,lp->p", m, gram, m).clamp_min(0.0)
+            if self.ridge_curve > 0:
+                total = total + self.ridge_curve * q.sum()
+            if self.group_curve > 0:
+                total = total + self.group_curve * torch.sqrt(q + _GROUP_EPS).sum()
+        return total
 
     def _repr_extra(self) -> str:
         return ""
+
+    def _repr_penalty(self) -> str:
+        parts = [f"{n}={v:g}" for n, v in self.penalty_strengths.items() if v > 0]
+        return "".join(f", {p}" for p in parts)
 
     def __repr__(self) -> str:
         sat = "" if self.saturation is None else f", {self.saturation}"
         return (
             f"{type(self).__name__}(T={self.n_types}, K={self.n_basis}, "
-            f"{self._repr_extra()}{self.n_free:,} free parameters{sat})"
+            f"{self._repr_extra()}{self.n_free:,} free parameters{sat}{self._repr_penalty()})"
         )
 
 
@@ -219,11 +402,16 @@ class LinearInteraction(BasisInteraction):
     saturation : Saturation, optional
         Upper bound on the finished sum ``S``; None (the default) leaves ``S``
         unbounded.
+    ridge, group, smooth, ridge_curve, group_curve : float
+        Penalty strengths, >= 0; 0 by default. See `BasisInteraction.penalty`.
+    coef_mask : np.ndarray, optional
+        Fixed-zero coefficients; see `BasisInteraction`.
 
     Raises
     ------
     ValueError
-        If ``vocab`` is not a valid vocabulary.
+        If ``vocab`` is not a valid vocabulary, or a penalty strength is
+        negative or not finite.
     TypeError
         If ``basis`` is not a `RadialBasis` or ``saturation`` is neither None
         nor a `Saturation`.
@@ -242,14 +430,30 @@ class LinearInteraction(BasisInteraction):
         basis: RadialBasis,
         *,
         saturation: Saturation | None = None,
+        ridge: float = 0.0,
+        group: float = 0.0,
+        smooth: float = 0.0,
+        ridge_curve: float = 0.0,
+        group_curve: float = 0.0,
+        coef_mask: np.ndarray | None = None,
     ) -> None:
-        super().__init__(vocab, basis, saturation=saturation)
+        super().__init__(
+            vocab,
+            basis,
+            saturation=saturation,
+            ridge=ridge,
+            group=group,
+            smooth=smooth,
+            ridge_curve=ridge_curve,
+            group_curve=group_curve,
+            coef_mask=coef_mask,
+        )
         self.A = nn.Parameter(
             torch.zeros(self.n_basis, self.n_types, self.n_types, dtype=torch.float32)
         )
 
-    def theta(self) -> Tensor:
-        """(K, T, T) weights, symmetric in the last two axes."""
+    def _theta(self) -> Tensor:
+        """(K, T, T) unmasked weights ``(A + A^T) / 2``."""
         return (self.A + self.A.transpose(1, 2)) / 2
 
     @property
@@ -259,10 +463,9 @@ class LinearInteraction(BasisInteraction):
 
 
 class EmbeddingInteraction(BasisInteraction):
-    """``theta`` from mark embeddings and a pair network (the reference's interaction).
+    """``theta`` from mark embeddings and a pair network.
 
-    A port of st-analysis's ``neural_gibbs.Interaction`` (``matrices``): every
-    type ``c`` has an embedding ``e_c`` (``embed_dim``), and
+    Every type ``c`` has an embedding ``e_c`` (``embed_dim``), and
 
         theta[:, c, t] = pair_net([e_c + e_t, e_c * e_t])   (K,),
 
@@ -281,16 +484,21 @@ class EmbeddingInteraction(BasisInteraction):
         The basis the neighbour sums were computed with.
     saturation : Saturation, optional
         Upper bound on the finished sum ``S``.
+    ridge, group, smooth, ridge_curve, group_curve : float
+        Penalty strengths on ``theta`` (the curves, not the network weights),
+        >= 0; 0 by default. See `BasisInteraction.penalty`.
+    coef_mask : np.ndarray, optional
+        Fixed-zero coefficients; see `BasisInteraction`.
     embed_dim : int
-        Width of the embeddings, >= 1; 8 (``GibbsParams.embed_dim``).
+        Width of the embeddings, >= 1; 8.
     hidden_pair : sequence of int
-        Hidden widths of the pair network; (32,) (``GibbsParams.hidden_pair``).
+        Hidden widths of the pair network; (32,).
     seed : int
         ``torch.manual_seed(seed)`` before the embedding, then the layers in
-        order, as the reference; inside ``torch.random.fork_rng``, so the
-        global RNG state is not changed. The default 2 is the reference's
-        ``seed + 2`` of ``Sivae(..., seed=0)``, so a fresh model has the
-        initial weights of the reference fits.
+        order; the initialisation order is fixed so that a seed gives the same
+        parameters in every version. Inside ``torch.random.fork_rng``, so the
+        global RNG state is not changed. The default 2 gives the initial
+        weights of the workshop paper's fits (Schwarzmeier & Müller, 2026).
 
     Raises
     ------
@@ -302,8 +510,8 @@ class EmbeddingInteraction(BasisInteraction):
 
     Notes
     -----
-    The parameters are float32, as those of `LinearInteraction` and of the
-    reference; ``.double()`` casts them. `n_free` is the number of parameters
+    The parameters are float32, as those of `LinearInteraction`;
+    ``.double()`` casts them. `n_free` is the number of parameters
     (embedding plus pair network), not ``K * T * (T + 1) / 2``. `to_linear`
     gives a `LinearInteraction` with the current ``theta``, e.g. to edit
     single curves.
@@ -315,11 +523,27 @@ class EmbeddingInteraction(BasisInteraction):
         basis: RadialBasis,
         *,
         saturation: Saturation | None = None,
+        ridge: float = 0.0,
+        group: float = 0.0,
+        smooth: float = 0.0,
+        ridge_curve: float = 0.0,
+        group_curve: float = 0.0,
+        coef_mask: np.ndarray | None = None,
         embed_dim: int = 8,
         hidden_pair: Sequence[int] = (32,),
         seed: int = 2,
     ) -> None:
-        super().__init__(vocab, basis, saturation=saturation)
+        super().__init__(
+            vocab,
+            basis,
+            saturation=saturation,
+            ridge=ridge,
+            group=group,
+            smooth=smooth,
+            ridge_curve=ridge_curve,
+            group_curve=group_curve,
+            coef_mask=coef_mask,
+        )
         if int(embed_dim) != embed_dim or embed_dim < 1:
             raise ValueError(f"embed_dim must be an integer >= 1, got {embed_dim!r}")
         hidden = tuple(int(h) for h in hidden_pair)
@@ -345,8 +569,8 @@ class EmbeddingInteraction(BasisInteraction):
         self.register_buffer("ii", idx.repeat_interleave(self.n_types), persistent=False)
         self.register_buffer("jj", idx.repeat(self.n_types), persistent=False)
 
-    def theta(self) -> Tensor:
-        """(K, T, T) ``pair_net([e_c + e_t, e_c * e_t])``, symmetric in the last two axes."""
+    def _theta(self) -> Tensor:
+        """(K, T, T) unmasked ``pair_net([e_c + e_t, e_c * e_t])``, symmetric."""
         e = self.embed.weight
         a, b = e[self.ii], e[self.jj]
         m = self.pair_net(torch.cat([a + b, a * b], dim=-1))  # symmetric inputs
@@ -362,12 +586,19 @@ class EmbeddingInteraction(BasisInteraction):
     def to_linear(self) -> LinearInteraction:
         """A `LinearInteraction` with ``theta`` equal to the current one.
 
-        Same vocab, basis and saturation, same dtype and device; ``A`` is a
-        detached copy of ``theta`` (symmetric, so ``(A + A^T) / 2 == theta``
-        exactly). Independent of this model.
+        Same vocab, basis, saturation, penalty strengths and ``coef_mask``,
+        same dtype and device; ``A`` is a detached copy of ``theta``
+        (symmetric, so ``(A + A^T) / 2 == theta`` exactly). Independent of
+        this model.
         """
         theta = self.theta().detach().clone()
-        out = LinearInteraction(self.vocab, self.basis, saturation=self.saturation)
+        out = LinearInteraction(
+            self.vocab,
+            self.basis,
+            saturation=self.saturation,
+            coef_mask=self._mask_array(),
+            **self.penalty_strengths,
+        )
         out = out.to(dtype=theta.dtype, device=theta.device)
         out.A.copy_(theta)
         return out
@@ -379,19 +610,8 @@ class EmbeddingInteraction(BasisInteraction):
 Type = tuple[str, str]
 Pin = tuple[Type, Type, float, float]
 
-#: points of the trapezoidal rule for the Gram matrix ``G`` on ``[0, r_max]``
-_GRAM_POINTS = 4001
 #: largest condition number of ``A G^-1 A^T`` that `PinnedInteraction` accepts
 _MAX_COND = 1e8
-
-
-def _gram(basis: RadialBasis) -> np.ndarray:
-    """(K, K) float64 ``G_kl = int_0^r_max B_k(r) B_l(r) dr`` (trapezoidal rule)."""
-    r = np.linspace(0.0, basis.r_max, _GRAM_POINTS)
-    b = basis(r)
-    w = np.full(r.size, r[1] - r[0])
-    w[[0, -1]] /= 2
-    return b.T @ (w[:, None] * b)
 
 
 class PinnedInteraction(BasisInteraction):
@@ -410,6 +630,11 @@ class PinnedInteraction(BasisInteraction):
     ``base`` is trained further; ``P`` is affine, so the gradient flows into
     the parameters of ``base``. All other pairs are ``base.theta()``
     unchanged, bit for bit.
+
+    With a ``coef_mask`` on ``base``, the projection of a pinned pair runs
+    over its free coefficients ``F`` only (``A_F``, ``G_FF``): the fixed
+    coefficients stay exactly 0 and the pins still hold exactly, by the
+    curve closest to ``m`` within the free bumps.
 
     Parameters
     ----------
@@ -430,8 +655,9 @@ class PinnedInteraction(BasisInteraction):
     ValueError
         If a type is not in the vocab, a radius is outside ``[0, r_max]``, a
         radius or value is not finite, a pair has two pins at the same radius
-        or more than K pins, or ``A G^-1 A^T`` of a pair is ill-conditioned
-        (its pins are too close together).
+        or more pins than free coefficients (K without a mask), or ``A G^-1
+        A^T`` of a pair is ill-conditioned (its pins are too close together,
+        or lie where the free bumps are ~0).
 
     Notes
     -----
@@ -441,14 +667,21 @@ class PinnedInteraction(BasisInteraction):
     computed with the trapezoidal rule on 4001 points in float64; the
     projections are kept as float64 buffers (not in the state dict, they
     follow from the pins) and cast to the dtype of ``theta`` on use.
-    `penalty` is that of ``base``; `n_free` is that of ``base`` (the pins are
+    `penalty` is that of ``base`` (its strengths are copied to this object
+    for display only); `n_free` is that of ``base`` (the pins are
     constraints, not parameters).
     """
 
     def __init__(self, base: BasisInteraction, pins: Sequence[Pin]) -> None:
         if not isinstance(base, BasisInteraction):
             raise TypeError(f"base must be a BasisInteraction, got {type(base).__name__}")
-        super().__init__(base.vocab, base.basis, saturation=base.saturation)
+        super().__init__(
+            base.vocab,
+            base.basis,
+            saturation=base.saturation,
+            coef_mask=base._mask_array(),
+            **base.penalty_strengths,
+        )
         self.basis = base.basis  # the same objects, not normalised copies
         self.saturation = base.saturation
         self.base = base
@@ -484,15 +717,20 @@ class PinnedInteraction(BasisInteraction):
 
         g = _gram(self.basis)
         k = self.n_basis
+        mask = base._mask_array()
         ms, bs, pair_idx = [], [], []
         for (i, j), rv in groups.items():
             name = f"{self.vocab[i]} x {self.vocab[j]}"
-            if len(rv) > k:
-                raise ValueError(f"{name} has {len(rv)} pins, at most K = {k}")
+            free = np.ones(k, dtype=bool) if mask is None else mask[:, i, j]
+            n_free = int(free.sum())
+            if len(rv) > n_free:
+                most = f"K = {k}" if mask is None else f"{n_free} (its free coefficients)"
+                raise ValueError(f"{name} has {len(rv)} pins, at most {most}")
             r = np.array([p[0] for p in rv])
             v = np.array([p[1] for p in rv])
-            a_mat = self.basis(r)  # (p, K)
-            ginv_at = np.linalg.solve(g, a_mat.T)  # (K, p)
+            a_mat = self.basis(r)[:, free]  # (p, F)
+            g_ff = g[np.ix_(free, free)]
+            ginv_at = np.linalg.solve(g_ff, a_mat.T)  # (F, p)
             s = a_mat @ ginv_at  # (p, p)
             if np.linalg.cond(s) > _MAX_COND:
                 raise ValueError(
@@ -500,8 +738,13 @@ class PinnedInteraction(BasisInteraction):
                     "(A G^-1 A^T is ill-conditioned)"
                 )
             k_pin = np.linalg.solve(s, ginv_at.T).T  # G^-1 A^T S^-1, S symmetric
-            ms.append(np.eye(k) - k_pin @ a_mat)
-            bs.append(k_pin @ v)
+            # on the free coefficients; the fixed ones map to 0 (rows and columns 0)
+            m_full = np.zeros((k, k))
+            m_full[np.ix_(free, free)] = np.eye(n_free) - k_pin @ a_mat
+            b_full = np.zeros(k)
+            b_full[free] = k_pin @ v
+            ms.append(m_full)
+            bs.append(b_full)
             pair_idx.append((i, j))
         t = self.n_types
         flat = [i * t + j for i, j in pair_idx]  # theta[:, i, j] in the (K, T*T) view
@@ -553,7 +796,7 @@ class PinnedInteraction(BasisInteraction):
         return self.base.n_free
 
     def penalty(self) -> Tensor:
-        """The penalty of ``base``."""
+        """The penalty of ``base``, on ``base.theta()`` (before the pins are projected)."""
         return self.base.penalty()
 
     def _repr_extra(self) -> str:

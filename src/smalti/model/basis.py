@@ -94,7 +94,8 @@ class RadialBasis:
     ) -> RadialBasis:
         """Quadratically spaced bumps, dense at short range: ``r_max * linspace(0, 1, n)**2``.
 
-        The default (``r_max=120``, ``n=8``) is the basis of the reference fits.
+        The default (``r_max=120``, ``n=8``) is the basis of the workshop paper
+        (Schwarzmeier & Müller, 2026).
         Widths follow the rule of `from_centres`.
 
         Parameters
@@ -141,7 +142,7 @@ class RadialBasis:
             bumps just touch; < 1 leaves gaps of low resolution between them.
         min_width : float, optional
             Floor under every width in µm, > 0. ``None`` uses
-            ``r_max / (2 K)``, as the reference does.
+            ``r_max / (2 K)``.
 
         Returns
         -------
@@ -300,8 +301,8 @@ def neighbour_sums(
         Drop every pair at distance <= ``zero_tol``. Set it when ``where`` are
         the points of ``pattern`` themselves (the Papangelou intensity at a
         data point): it removes each point's self pair, but also every other
-        point at the same location, e.g. other genera in the same bin, as the
-        reference does. With ``False`` (default) coincident points count with
+        point at the same location, e.g. other genera in the same bin. With
+        ``False`` (default) coincident points count with
         ``B_k(0)``.
     zero_tol : float
         Distance in µm up to which a pair counts as coincident, >= 0.
@@ -309,7 +310,7 @@ def neighbour_sums(
     Returns
     -------
     NeighbourSums
-        Values in float32, like the reference.
+        Values in float32, the dtype of the interaction parameters.
 
     Examples
     --------

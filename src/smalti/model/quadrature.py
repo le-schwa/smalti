@@ -157,7 +157,8 @@ def quadrature(
         block not in the mapping, or ``support=None``, may lie in every
         compartment (any label >= 1).
     spacing_um : float
-        Grid spacing in µm, > 0. The reference fits use 20.
+        Grid spacing in µm, > 0. The workshop paper (Schwarzmeier & Müller,
+        2026) uses 20.
 
     Returns
     -------

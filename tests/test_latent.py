@@ -406,7 +406,7 @@ def full_model(dom, pp, quad, cov, *, region=True, calib_weight=1.0, **kw) -> Gi
 
 
 def reference_class_weights(y, n_types, block):
-    """``sivae.class_weights`` of the reference, verbatim in numpy."""
+    """The class-balanced weights, implemented independently in numpy."""
     counts = np.bincount(y, minlength=n_types).astype(float)
     w = np.zeros(n_types)
     for b in [block, ~block]:
@@ -554,15 +554,15 @@ def test_private_columns_need_a_known_block(setup):
         full_model(dom, pp, quad, cov, private_dims={"microbe": 2, "fungus": 1})
 
 
-def test_one_private_block_is_the_reference_split(setup):
-    """One block: SplitMarkNet's layout and seeds (other types seed + 1, block seed + 2)."""
+def test_one_private_block_layout_and_seeds(setup):
+    """One block: layout and seeds of the split mark net (other types seed + 1, block seed + 2)."""
     dom, pp, quad, cov = setup
     kw = {**SMALL, "private_dims": {"microbe": 2}, "private_hidden": (4,), "seed": 3}
     lat = latent_of(make_model(dom, pp, quad, cov, terms=[Latent(cov, **kw)]))
     microbe = torch.tensor([c for c, (b, _) in enumerate(pp.vocab) if b == "microbe"])
     width = SMALL["hidden"][-1]
     n_features = cov.n_channels
-    # the reference: latent_seed, then trunk, mu and logvar heads, private trunk, decoder
+    # fixed order: seed, then trunk, mu and logvar heads, private trunk, decoder
     torch.manual_seed(3)
     trunk = nn.Sequential(nn.Linear(n_features, width), nn.Tanh(), nn.Linear(width, width))
     nn.Linear(width, 3), nn.Linear(width, 3)

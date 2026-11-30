@@ -1,12 +1,12 @@
 """Latent-field term: encoder -> latent field z at the nodes -> ground and mark nets.
 
-A port of the core of the reference SI-VAE intensity (st-analysis,
-``sivae.Sivae``): an encoder maps the covariate channels ``X`` at the
+The core of the SI-VAE intensity (Sturm, Bensalem & Sbalzarini, ICLR 2026),
+as used in the workshop paper (Schwarzmeier & Müller, 2026): an encoder maps the covariate channels ``X`` at the
 quadrature nodes to a Gaussian posterior ``N(mu, sigma^2)`` per node, a
 latent field ``z`` is drawn from it, and two networks read ``z`` only:
 
-    g(u)   = ground_net(z(u))        (``IntensityNet`` with features="z")
-    m_c(u) = mark_net(z(u))_c        (``MarkNet`` with features="z")
+    g(u)   = ground_net(z(u))
+    m_c(u) = mark_net(z(u))_c
 
 Both network heads start at zero, so a fresh `Latent` adds nothing and the
 start identity of `GroundMarkIntensity` holds for any encoder weights. A
@@ -15,18 +15,16 @@ nodes see the same draw (`GroundMarkIntensity` is evaluated once on the points
 and nodes together, see `smalti.model.likelihood.pseudo_nll`).
 
 Besides ``(g, m)`` the term returns four named loss terms per evaluation
-(`Latent.loss_terms`), the terms that are always active in the reference
-``sivae_loss``: the reconstruction of ``X`` by a decoder, the KL divergence of
-the posterior from ``N(0, I)``, the Dirichlet energy of ``mu`` over
-grid-adjacent nodes, and that of ``log lambda_c``. Optional, as in the
-reference: a class-balanced mark cross-entropy (``mark_ce_weight``) and
-private latent dimensions per block (``private_dims``; for one block the
-reference's ``genus_private_dim``). Their weights are `Latent.loss_weights`;
-`smalti.model.training.fit` applies them. The reference's mass calibration
-concerns the whole intensity and is an option of `GroundMarkIntensity`
-(``calib_weight``).
+(`Latent.loss_terms`), always active: the reconstruction of ``X`` by a
+decoder, the KL divergence of the posterior from ``N(0, I)``, the Dirichlet
+energy of ``mu`` over grid-adjacent nodes, and that of ``log lambda_c``.
+Optional: a class-balanced mark cross-entropy (``mark_ce_weight``) and
+private latent dimensions per block (``private_dims``). Their weights are
+`Latent.loss_weights`; `smalti.model.training.fit` applies them. The mass
+calibration concerns the whole intensity and is an option of
+`GroundMarkIntensity` (``calib_weight``).
 
-Not ported: residual fields and the latent interaction.
+Not implemented: residual fields and a latent interaction.
 """
 
 from __future__ import annotations
@@ -50,11 +48,11 @@ DEFAULT_WEIGHTS = {"recon": 1.0, "kl": 0.1, "smooth_z": 1.0, "smooth_lambda": 10
 
 
 # ----------------------------------------------------------------------
-# Building blocks (as in the reference)
+# Building blocks
 
 
 def _mlp(n_in: int, hidden: Sequence[int], n_out: int) -> nn.Sequential:
-    """Linear + Tanh per hidden layer, last layer linear (``latent_joint._mlp``)."""
+    """Linear + Tanh per hidden layer, last layer linear."""
     layers: list[nn.Module] = []
     width = n_in
     for h in hidden:
@@ -65,7 +63,7 @@ def _mlp(n_in: int, hidden: Sequence[int], n_out: int) -> nn.Sequential:
 
 
 class SineLayer(nn.Module):
-    """``sin(w0 * (W x + b))`` with the SIREN initialisation (``neural_cox.SineLayer``).
+    """``sin(w0 * (W x + b))`` with the SIREN initialisation.
 
     The first layer draws from ``U(-1/n_in, 1/n_in)``, deeper layers from
     ``U(-sqrt(6/n_in)/w0, sqrt(6/n_in)/w0)`` (Sitzmann et al. 2020).
@@ -89,8 +87,8 @@ def _head_net(
 ) -> nn.Sequential:
     """Hidden layers (tanh, or SIREN with ``siren_w0``) and a zero-initialised linear head.
 
-    As ``neural_cox.build_trunk`` with features="z": the head starts at zero,
-    so the net starts at whatever fixed offset the caller adds.
+    The head starts at zero, so the net starts at whatever fixed offset the
+    caller adds.
     """
     layers: list[nn.Module] = []
     width = n_in
@@ -107,12 +105,11 @@ def _head_net(
 
 
 def grid_adjacency(quad: Quadrature) -> tuple[np.ndarray, np.ndarray]:
-    """4-neighbour pairs of the quadrature nodes (``neural_joint.grid_adjacency``).
+    """4-neighbour pairs of the quadrature nodes.
 
     Two nodes are adjacent if they are horizontal or vertical neighbours on
     the node grid (``spacing_um`` apart). A smalti quadrature has nodes on the
-    support only, so the edges are those between support nodes; the reference
-    builds them on its whole bounding-box window.
+    support only, so the edges are those between support nodes.
 
     Returns
     -------
@@ -150,7 +147,7 @@ def grid_adjacency(quad: Quadrature) -> tuple[np.ndarray, np.ndarray]:
 def dirichlet_energy(values: Tensor, i0: Tensor, i1: Tensor, mask: Tensor | None = None) -> Tensor:
     """Mean squared difference of ``values`` (M, C) over the edges ``(i0, i1)``.
 
-    The mean runs over edges and columns (``neural_joint.dirichlet_energy``).
+    The mean runs over edges and columns.
     With ``mask`` (M, C) bool it runs only over the (edge, column) pairs where
     the column is True at both ends; other entries of ``values`` may be
     non-finite and get a zero gradient. 0 without any such pair.
@@ -171,8 +168,7 @@ def dirichlet_energy(values: Tensor, i0: Tensor, i1: Tensor, mask: Tensor | None
 def class_weights(mark: Tensor, type_block: Tensor, n_types: int) -> Tensor:
     """(T,) per-type weights ``1 / n_c``, normalised to mean 1 over the points of each block.
 
-    As the reference (``sivae.class_weights`` with ``block``): within each
-    block the weights are rescaled so that their average over the block's
+    Within each block the weights are rescaled so that their average over the block's
     points is 1, so every type of a block carries the same total weight and
     the two blocks are balanced separately. A type without points gets 0.
 
@@ -200,7 +196,8 @@ def mark_cross_entropy(log_lam_pts: Tensor, mark: Tensor, weight: Tensor | None 
     ``-log p_{c_i}(x_i)`` with ``p_c(u) = lambda_c(u) / sum_{c'} lambda_c'(u)``
     over the types allowed at ``u`` (the masked softmax of
     `GroundMarkIntensity`), averaged over the points, each weighted by
-    ``weight[c_i]`` if given (``(ce * w).mean()`` as in the reference).
+    ``weight[c_i]`` if given (``(ce * w).mean()``, not divided by the sum of
+    the weights).
 
     Parameters
     ----------
@@ -226,27 +223,26 @@ def mark_cross_entropy(log_lam_pts: Tensor, mark: Tensor, weight: Tensor | None 
 class Latent(Term):
     """Latent field ``z`` from an encoder on covariates; ``g`` and ``m`` are nets on ``z``.
 
-    Encoder (``Sivae.encode``): ``h = trunk(X)``, ``mu = mu_head(h)``,
+    Encoder: ``h = trunk(X)``, ``mu = mu_head(h)``,
     ``logvar = logvar_head(h)``, with ``trunk`` the MLP of `hidden` (tanh)
     ending in a linear layer of width ``hidden[-1]`` and ``logvar_head``
     zero-initialised (unit variance at the start). The decoder is the MLP
     ``latent_dim -> hidden -> F``.
 
-    Private dimensions (``private_dims = {block: P_b}``; for a single block
-    the reference's ``genus_private_dim``): every listed block gets its own
+    Private dimensions (``private_dims = {block: P_b}``): every listed block
+    gets its own
     encoder trunk (the MLP of `private_hidden`, reading ``X`` directly) with
     its own ``mu`` and ``logvar`` heads (``logvar`` zero-initialised), which
     append ``P_b`` columns to ``z``; ``z`` has ``D + P`` columns, ``P = sum_b
     P_b``, the shared ones first, then the private ones in the order of
     ``private_dims``. The ground net and the decoder read the shared part
-    only. The mark net is split as the reference's ``SplitMarkNet``: the
-    types of every listed block get their own net reading the shared part
+    only. The mark net is split: the types of every listed block get their own net reading the shared part
     and that block's private columns, the types of all other blocks share
     one net on the shared part. A gradient of one block's marks therefore
     never reaches another block's private columns. The KL term and
     ``smooth_z`` run over all ``D + P`` columns.
 
-    Sampling (``Sivae.latent``): in training mode ``z = mu + eps * sigma /
+    Sampling: in training mode ``z = mu + eps * sigma /
     sqrt(S)``, ``eps ~ N(0, I)``, ``S = mc_samples`` (the average of S draws,
     as variance reduction); in eval mode ``z = mu``, the posterior mean. One
     draw per forward call, for all nodes at once; a location reads ``z`` of
@@ -256,33 +252,29 @@ class Latent(Term):
     The ground net (tanh, `ground_hidden`) gives ``g = ground_net(z)``, the
     mark net (`mark_hidden`; tanh by default, SIREN with ``mark_siren_w0``)
     gives ``m = mark_net(z)``; both heads are zero-initialised. Tanh is the
-    default of the mark net because the reference switched to it: in
-    st-analysis notebook 80 ("SIREN vs tanh at matched capacity") tanh in the
-    mark net improved the test PNLL by 0.029 +- 0.013 over three seeds and on
-    a second section, and notebook 86 adopted it as the default. SIREN with
-    ``w0 = 5`` reproduces the earlier reference fits (notebook 68,
-    ``recommended-sat``), which used it.
+    default of the mark net: on the Ntekas data, tanh in the mark net
+    improved the test PNLL over a SIREN (Sitzmann et al., 2020) of matched
+    capacity by 0.029 +- 0.013 over three seeds and on a second section. A
+    SIREN with ``w0 = 5`` is the mark net of the workshop paper (Schwarzmeier & Müller, 2026)
+    and the default of `smalti.Smalti`.
     `GroundMarkIntensity` adds them to its own base and prior:
 
         log lambda_c(u) = base[r(u)] + g(u) + log softmax_allowed(log pi_c + m_c(u)).
 
-    The reference uses one global base and an unmasked softmax over all
-    types; smalti keeps its per-region base and the softmax over the types
-    allowed at ``u``, so the start identity is exact per region.
+    The base is per region and the softmax runs over the types allowed at
+    ``u``, so the start identity is exact per region.
 
     Mark cross-entropy (``mark_ce_weight > 0``): `mark_cross_entropy` of the
     observed types at the points of the design `loss_terms` is called with
     (the fit part), under the mark distribution of the same evaluation (the
     same draw as the PNLL), optionally weighted by `class_weights` of those
-    points (``class_balanced``). The reference uses the unmasked softmax of
-    its mark net; here the distribution is that of the intensity: the masked
-    softmax over the types allowed at the point, and with further terms (a
-    `Region`) their ``m`` is part of it. With `Latent` as the only term the
-    logits are the reference's ``log pi_c + m_c`` restricted to the allowed
-    types.
+    points (``class_balanced``). The distribution is that of the intensity:
+    the masked softmax over the types allowed at the point, and with further
+    terms (a `Region`) their ``m`` is part of it. With `Latent` as the only
+    term the logits are ``log pi_c + m_c`` restricted to the allowed types.
 
     Loss terms (`loss_terms`, per evaluation, on the draw of the last forward
-    call; ``sivae_loss``):
+    call):
 
     - ``recon``: ``mean_nodes sum_features (decoder(z) - X)^2``;
     - ``kl``: ``mean_nodes sum_dims KL(N(mu, sigma^2 / S) || N(0, 1))``, with the
@@ -290,7 +282,7 @@ class Latent(Term):
     - ``smooth_z``: `dirichlet_energy` of ``mu`` over grid-adjacent nodes;
     - ``smooth_lambda``: `dirichlet_energy` of ``log lambda_c`` at the nodes,
       only over the (edge, type) pairs where the type is allowed at both
-      nodes (the reference has no mask: its log lambda is finite everywhere);
+      nodes (elsewhere ``log lambda_c`` is ``-inf``);
     - ``mark_ce`` (only with ``mark_ce_weight > 0``): the mark cross-entropy.
 
     Parameters
@@ -301,28 +293,27 @@ class Latent(Term):
         quadrature of every design the model is used with; `gibbs_design`
         checks this.
     latent_dim : int
-        Width D of ``z``; 16 in the reference.
+        Width D of ``z``; 16, as in the workshop paper (Schwarzmeier & Müller, 2026).
     hidden : sequence of int
         Hidden widths of the encoder and decoder; (64, 64).
     ground_hidden, mark_hidden : sequence of int
         Hidden widths of the ground and mark nets; (64, 64).
     mark_siren_w0 : float or None
-        None (default): the mark net uses tanh, the current reference default
-        (notebook 86). A float makes it a SIREN with this frequency; 5
-        reproduces the notebook 68 / ``recommended-sat`` fits
-        (``mark_siren=True``).
+        None (default): the mark net uses tanh. A float makes it a SIREN with
+        this frequency; 5 is the setting of the workshop paper (Schwarzmeier &
+        Müller, 2026).
     mc_samples : int
         S, >= 1; 16.
     private_dims : mapping of str to int, optional
         Number of private latent columns (>= 1) per block; None (default) has
-        none. ``{"microbe": 16}`` is the reference fits' ``genus_private_dim =
-        16``. Every key must be a block of the vocabulary (checked when the
+        none. ``{"microbe": 16}`` is the setting used on the Ntekas data. Every
+        key must be a block of the vocabulary (checked when the
         term is bound).
     private_hidden : sequence of int
         Hidden widths of every private encoder trunk; (32,).
     mark_ce_weight : float
         Weight, >= 0, of the loss term ``mark_ce``; 0 (default) leaves it
-        out. 20 in the reference fits.
+        out. 20 in the workshop paper (Schwarzmeier & Müller, 2026).
     class_balanced : bool
         Weight the mark cross-entropy by `class_weights` of the points
         (default, as ``class_balanced_marks=True``); False gives the plain
@@ -336,14 +327,15 @@ class Latent(Term):
         order) and the decoder, ``seed`` before the ground net and ``seed + 1``
         before the mark net; with private columns ``seed + 1`` before the
         shared net of the other blocks and ``seed + 2 + k`` before that of the
-        listed block number k (k = 0, 1, ...). With one listed block this is
-        the reference (with ``latent_seed == seed``). The global RNG state is not changed.
+        listed block number k (k = 0, 1, ...). The initialisation order is fixed
+        so that a seed gives the same parameters in every version. The global RNG
+        state is not changed.
 
     Notes
     -----
-    All parameters are float64. They are created in float32 with the
-    reference's initialisation and RNG order and then cast, so a fresh model
-    has the reference's initial weights. float64 because every parameter
+    All parameters are float64. They are created in float32 in a fixed
+    order and then cast, so a seed gives the same initial weights as a
+    float32 model. float64 because every parameter
     receives gradient contributions from all ~5e4 nodes and ~2e4 points (the
     reason `Term` asks for float64), and so that the intensity, the
     interaction sums and the loss terms share one dtype.
@@ -474,7 +466,7 @@ class Latent(Term):
                 if (~private).any()
                 else None
             )
-            # registered after ground and marks: the parameter order of the reference
+            # registered after ground and marks: a fixed parameter order
             self.marks_private = nn.ModuleDict()
             for k, (block, dim) in enumerate(self.private_dims.items()):
                 types = torch.nonzero(type_block == blocks.index(block)).squeeze(1)
@@ -541,7 +533,7 @@ class Latent(Term):
             m = m.index_copy(1, self.shared_types, self.marks(shared_z))
         for k, block in enumerate(self.private_dims):
             lo, hi = self._private_cols[block]
-            if lo == self.latent_dim and hi == z.shape[1]:  # one block: all of z, as the reference
+            if lo == self.latent_dim and hi == z.shape[1]:  # one block: [shared, own] is all of z
                 own = z
             else:
                 own = torch.cat([shared_z, z[:, lo:hi]], dim=-1)

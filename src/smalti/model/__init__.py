@@ -15,7 +15,7 @@ import importlib
 from typing import TYPE_CHECKING
 
 from smalti.model.basis import NeighbourSums, RadialBasis, neighbour_sums
-from smalti.model.hardcore import HardCore
+from smalti.model.hardcore import HardCore, hard_core_mask
 from smalti.model.intensity import HomogeneousIntensity, Intensity
 from smalti.model.quadrature import Quadrature, quadrature
 
@@ -85,6 +85,7 @@ __all__ = [
     "birth_death",
     "fit",
     "gibbs_design",
+    "hard_core_mask",
     "loss_terms",
     "neighbour_sums",
     "pseudo_nll",

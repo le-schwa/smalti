@@ -64,6 +64,9 @@ sm.save("analysis.pt")                     # later: Smalti.load("analysis.pt")
 A full worked example on real data is in [`examples/ntekas/`](examples/ntekas/)
 (Stereo-seq, host cells and intestinal microbes; `fit_smalti.py` is the short
 version, the other scripts show each part in detail).
+An example without private data is in [`examples/synthetic/`](examples/synthetic/):
+it simulates a pattern from known interaction curves and checks how well smalti
+recovers them.
 
 ## The model
 

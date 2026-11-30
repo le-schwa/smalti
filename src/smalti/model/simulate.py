@@ -42,14 +42,14 @@ Saturation of the frozen part
 -----------------------------
 The fitted model bounds the total sum, ``sat(S_live + S_frozen) - 30 h``. By
 default (``saturate_frozen_separately=False``) the frozen field is stored raw
-and the total is saturated, so the chain samples the fitted model. The
-reference sampler (st-analysis, ``birth_death.py``) instead stores the frozen
-field already saturated and saturates the live part on its own,
+and the total is saturated, so the chain samples the fitted model. With
+``saturate_frozen_separately=True`` the frozen field is stored already
+saturated and the live part is saturated on its own,
 ``sat(S_live) + sat(S_frozen) - 30 h``: a different density whose effective
 bound is ``2 * bound``. For ``S_live = S_frozen = 2`` and
 ``Saturation(3, "soft")`` the fitted model has ``sat(4) = 1.71``, the
-reference ``1.2 + 1.2 = 2.4``. ``saturate_frozen_separately=True`` reproduces
-the reference. The switch has no effect in a joint chain (nothing is frozen)
+separate saturation ``1.2 + 1.2 = 2.4``. The option is kept to compare with
+chains run that way; it has no effect in a joint chain (nothing is frozen)
 or without saturation.
 """
 
@@ -114,8 +114,8 @@ def birth_death(
         Exclusion within a block; every ``r0`` must be below ``basis.r_max``.
     saturate_frozen_separately : bool
         False (default): saturate the total ``S_live + S_frozen``, as the
-        fitted model does. True: ``sat(S_live) + sat(S_frozen)``, as the
-        reference sampler does. See the module docstring.
+        fitted model does. True: ``sat(S_live) + sat(S_frozen)``, each part
+        on its own. See the module docstring.
     n_sweeps : int
         Number of sweeps, > 0; a sweep is ``max(n, 1)`` proposals.
     burn_in : int
@@ -278,7 +278,7 @@ class _Chain:
         self.node_xy = np.asarray(quad.xy, dtype=np.float64)
         self.half = quad.spacing_um / 2.0
 
-        # frozen field per node: raw (default) or saturated (the reference)
+        # frozen field per node: raw (default) or saturated (saturate_frozen_separately)
         frozen = pattern.subset(~self.sim_type[pattern.mark])
         self.frozen = np.zeros((quad.n_nodes, len(vocab)))
         if frozen.n:

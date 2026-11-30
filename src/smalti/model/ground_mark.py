@@ -5,8 +5,7 @@ the interaction, instead of a fixed number per type stored in the design.
 `GibbsModel` bundles an interaction and an intensity into the one module that
 `pseudo_nll`, `fit`, `saturation_report` and `birth_death` accept.
 
-The structure follows the reference (st-analysis, ``neural_cox.IntensityNet``
-and ``MarkNet``; ``sivae``): a ground intensity of all points times a mark
+The intensity is a ground intensity of all points times a mark
 distribution over the types, both with fixed offsets and zero-initialised
 trainable parts, so that a fresh model is exactly the homogeneous intensity.
 
@@ -574,10 +573,11 @@ class GroundMarkIntensity(nn.Module):
 class GibbsModel(nn.Module):
     """An interaction and a first-order intensity, fitted together.
 
-    Fit with ``loss = pseudo_nll(model, design) + model.penalty()``:
-    `pseudo_nll` is the data term only, and `penalty` collects the
-    regularisers of the interaction and the intensity terms (0 for every
-    built-in part, so adding it changes nothing today). With terms that have
+    Fit with ``loss = pseudo_nll(model, design) + model.penalty() /
+    design.n_points``: `pseudo_nll` is the data term per point, and `penalty`
+    collects the regularisers of the interaction and the intensity terms on
+    the scale of the summed negative log pseudolikelihood (0 unless a
+    strength of the interaction is set, see `BasisInteraction.penalty`). With terms that have
     `Term.loss_terms` (a latent field), use
     `smalti.model.likelihood.loss_terms` and `fit` with ``weights =
     model.loss_weights``.
