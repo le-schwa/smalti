@@ -753,6 +753,7 @@ def plots(table: pd.DataFrame) -> None:
     import matplotlib.pyplot as plt
 
     from smalti import pl
+    from smalti.pl._style import _style
 
     ok = table[table.status == "ok"]
     steps = {"pattern": "from_dataframe", "split": "thin", "quadrature": "quadrature",
@@ -770,7 +771,7 @@ def plots(table: pd.DataFrame) -> None:
             if col in g and g[col].notna().any():
                 ax.plot(g.n, g[col], "o-", color=colors[step], lw=pl.LINE_WIDTH, ms=4, label=label)
         ax.set(xscale="log", yscale="log", xlabel="points n", ylabel="time (s)", title=title)
-        pl._style(ax, grid=True)
+        _style(ax, grid=True)
     axes[1].legend(frameon=False, fontsize=8, loc="upper left")
     fig.suptitle("Time per step, Region + Embedding (median of repeats)", color=pl.TEXT)
     fig.savefig(OUT / "time_per_step.png", dpi=150)
@@ -795,7 +796,7 @@ def plots(table: pd.DataFrame) -> None:
                 f"{MAX_RAM_FRAC:.0%} of RAM", color=pl.TEXT_2, fontsize=8)  # fmt: skip
         ax.set(xscale="log", yscale="log", xlabel="points n", ylabel="GiB",
                title=f"Series {s}")  # fmt: skip
-        pl._style(ax, grid=True)
+        _style(ax, grid=True)
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="outside lower center", ncol=3, frameon=False, fontsize=8)
     fig.suptitle("Peak memory and design size", color=pl.TEXT)
@@ -814,7 +815,7 @@ def plots(table: pd.DataFrame) -> None:
            title="C: synthetic, L = 2000 µm, more types")  # fmt: skip
     ax.set_xticks(SERIES["C"], [str(t) for t in SERIES["C"]])
     ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
-    pl._style(ax, grid=True)
+    _style(ax, grid=True)
     ax.legend(frameon=False, fontsize=8)
     fig.savefig(OUT / "epoch_vs_types.png", dpi=150)
     plt.close(fig)

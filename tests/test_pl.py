@@ -19,6 +19,8 @@ from smalti.model import (
     PinnedInteraction,
     RadialBasis,
 )
+from smalti.pl._interaction import _pair_hard_core
+from smalti.pl._style import _LIGHT_DOMAIN, _lighten
 
 BASIS = RadialBasis.quadratic(20.0, 4)
 
@@ -215,8 +217,8 @@ def test_domain_alignment_and_colours():
     expect = [
         to_rgb(pl.OTHER),
         (1.0, 1.0, 1.0),
-        pl._lighten(pl.CATEGORICAL[0], pl._LIGHT_DOMAIN),
-        pl._lighten(pl.CATEGORICAL[1], pl._LIGHT_DOMAIN),
+        _lighten(pl.CATEGORICAL[0], _LIGHT_DOMAIN),
+        _lighten(pl.CATEGORICAL[1], _LIGHT_DOMAIN),
     ]
     np.testing.assert_allclose(rgb, expect, atol=2 / 255)
     labels = [t.get_text() for t in ax.get_legend().get_texts()]
@@ -299,10 +301,10 @@ def test_interaction_hard_core_per_pair():
     labels = [t.get_text() for t in ax.get_legend().get_texts()]
     assert labels == ["c0 × c1 (hard core 3 µm)", "m0 × m1", "c0 × m1"]
     assert not ax.patches  # mixed pairs: no shaded area
-    assert pl._pair_hard_core(HC, ("cell", "c0"), ("microbe", "m1")) is None
-    assert pl._pair_hard_core(HC, ("microbe", "m0"), ("microbe", "m1")) is None
-    assert pl._pair_hard_core(HC, ("cell", "c0"), ("cell", "c0")) == 3.0
-    assert pl._pair_hard_core(None, ("cell", "c0"), ("cell", "c0")) is None
+    assert _pair_hard_core(HC, ("cell", "c0"), ("microbe", "m1")) is None
+    assert _pair_hard_core(HC, ("microbe", "m0"), ("microbe", "m1")) is None
+    assert _pair_hard_core(HC, ("cell", "c0"), ("cell", "c0")) == 3.0
+    assert _pair_hard_core(None, ("cell", "c0"), ("cell", "c0")) is None
     # the lines are profile(r) at their own distances
     v = list(pp.vocab)
     pairs = [(0, 1), (v.index(("microbe", "m0")), v.index(("microbe", "m1"))),
