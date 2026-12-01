@@ -52,3 +52,4 @@ line-length = 100
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+markers = ["slow: long end-to-end tests (deselect with -m 'not slow')"]

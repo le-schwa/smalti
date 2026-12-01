@@ -368,3 +368,199 @@ def test_smalti_interaction_heatmap():
     with pytest.raises(ValueError, match="hard core"):  # s = 1 < r0 = 2 of the cells
         sm.pl.interaction_heatmap(sizes={"cell": 0.5, "microbe": 0.5})
     plt.close("all")
+
+
+# ----------------------------------------------------------------------
+# difference of two conditions
+
+
+def strength_table(rows, *, window=(1.0, 5.0), relative=True, size=2.0):
+    """A hand-made `interaction_strength` table from ``(a, b, mean, sem, n)`` rows."""
+    out = pd.DataFrame(
+        [{"block_a": a[0], "mark_a": a[1], "block_b": b[0], "mark_b": b[1],
+          "size_sum": size if relative else np.nan, "r_lo": window[0] * size,
+          "r_hi": window[1] * size, "mean": m, "sd": s * np.sqrt(n), "sem": s, "n": n}
+         for a, b, m, s, n in rows]
+    )  # fmt: skip
+    out.attrs = {"window": window, "relative": relative}
+    return out
+
+
+C0, C1, M0, M1 = ("cell", "c0"), ("cell", "c1"), ("microbe", "m0"), ("microbe", "m1")
+
+
+def test_difference_is_welch():
+    from scipy import stats
+
+    a = strength_table([(C0, C0, 1.0, 0.2, 5), (C0, C1, -0.5, 0.1, 5), (C1, C1, 0.3, 0.05, 4)])
+    b = strength_table([(C0, C0, 0.2, 0.3, 3), (C0, C1, -0.4, 0.1, 5), (C1, C1, 0.0, 0.2, 6)],
+                       size=3.0)  # fmt: skip
+    d = compare.difference(a, b, labels=("T", "H"))
+    for k in range(3):
+        ra, rb = a.iloc[k], b.iloc[k]
+        ref = stats.ttest_ind_from_stats(ra["mean"], ra.sd, ra.n, rb["mean"], rb.sd, rb.n,
+                                         equal_var=False)  # fmt: skip
+        row = d.iloc[k]
+        assert row.delta == pytest.approx(ra["mean"] - rb["mean"])
+        assert row.se == pytest.approx(np.hypot(ra["sem"], rb["sem"]))
+        assert row.t == pytest.approx(ref.statistic)
+        assert row.p == pytest.approx(ref.pvalue)
+        sa, sb = ra["sem"] ** 2, rb["sem"] ** 2
+        assert row.df == pytest.approx((sa + sb) ** 2 / (sa**2 / (ra.n - 1) + sb**2 / (rb.n - 1)))
+    np.testing.assert_allclose(d.q, compare._bh(d.p.to_numpy()))
+    assert list(d.columns) == [
+        "block_a", "mark_a", "block_b", "mark_b", "mean_T", "mean_H", "delta", "se", "t", "df",
+        "p", "q", "stars", "n_T", "n_H", "size_sum_T", "size_sum_H", "r_lo_T", "r_hi_T",
+        "r_lo_H", "r_hi_H",
+    ]  # fmt: skip
+    assert (d.size_sum_T == 2.0).all() and (d.size_sum_H == 3.0).all()
+    assert d.attrs["labels"] == ("T", "H") and d.attrs["window"] == (1.0, 5.0)
+    big = compare.difference(strength_table([(C0, C0, 10.0, 0.1, 5)]),
+                             strength_table([(C0, C0, 0.0, 0.1, 5)]))  # fmt: skip
+    assert big.stars.iloc[0] == "***"
+
+
+def test_difference_matches_pairs_by_name():
+    a = strength_table([(C0, C1, 1.0, 0.1, 3), (C0, M0, 2.0, 0.1, 3), (M0, M0, 3.0, 0.1, 3)])
+    # the other order of the pairs and of the rows
+    b = strength_table([(M0, M0, 0.3, 0.1, 3), (M0, C0, 0.2, 0.1, 3), (C1, C0, 0.1, 0.1, 3)])
+    d = compare.difference(a, b)
+    assert list(zip(d.mark_a, d.mark_b)) == [("c0", "c1"), ("c0", "m0"), ("m0", "m0")]
+    np.testing.assert_allclose(d.mean_b, [0.1, 0.2, 0.3])
+    np.testing.assert_allclose(d.delta, [0.9, 1.8, 2.7])
+
+
+def test_difference_with_other_types():
+    a = strength_table([(C0, C0, 1.0, 0.1, 3), (C0, M0, 2.0, 0.1, 3), (M0, M0, 3.0, 0.1, 3)])
+    b = strength_table([(C0, C0, 0.5, 0.1, 3), (C0, M1, 1.0, 0.1, 3), (M1, M1, 1.0, 0.1, 3)])
+    with pytest.warns(UserWarning, match="one table only"):
+        d = compare.difference(a, b)
+    assert len(d) == 1 and d.mark_a.iloc[0] == "c0" and d.mark_b.iloc[0] == "c0"
+    assert d.attrs["only_a"] == [M0] and d.attrs["only_b"] == [M1]
+
+
+def test_difference_errors():
+    a = strength_table([(C0, C0, 1.0, 0.1, 3)])
+    with pytest.raises(ValueError, match="different windows"):
+        compare.difference(a, strength_table([(C0, C0, 1.0, 0.1, 3)], window=(1.0, 4.0)))
+    with pytest.raises(ValueError, match="different windows"):
+        compare.difference(a, strength_table([(C0, C0, 1.0, 0.1, 3)], relative=False))
+    with pytest.raises(ValueError, match="labels must differ"):
+        compare.difference(a, a, labels=("x", "x"))
+
+
+def test_difference_with_one_fit_or_no_spread():
+    one = strength_table([(C0, C0, 1.0, np.nan, 1), (C0, C1, 1.0, np.nan, 1)])
+    d = compare.difference(one, strength_table([(C0, C0, 0.0, 0.1, 3), (C0, C1, 0.0, 0.1, 3)]))
+    assert d[["se", "t", "df", "p", "q"]].isna().all().all() and (d.stars == "").all()
+    np.testing.assert_allclose(d.delta, 1.0)
+    flat = strength_table([(C0, C0, 1.0, 0.0, 3)])
+    with pytest.warns(UserWarning, match="sem = 0"):
+        d = compare.difference(flat, strength_table([(C0, C0, 0.0, 0.0, 3)]))
+    assert np.isnan(d.t.iloc[0]) and d.stars.iloc[0] == ""
+
+
+def test_difference_summary():
+    a = strength_table([(C0, C0, 1.0, 0.1, 3), (C0, C1, -1.0, 0.1, 3), (C1, C1, 2.0, 0.1, 3),
+                        (C0, M0, 0.5, 0.1, 3), (M0, M0, -0.2, 0.1, 3)])  # fmt: skip
+    b = strength_table([(C0, C0, 0.5, 0.1, 3), (C0, C1, -0.5, 0.1, 3), (C1, C1, 1.0, 0.1, 3),
+                        (C0, M0, 0.5, 0.1, 3), (M0, M0, 0.2, 0.1, 3)])  # fmt: skip
+    d = compare.difference(a, b)
+    s = compare.difference_summary(d)
+    assert list(s.index) == ["cell x cell", "cell x microbe", "microbe x microbe", "all"]
+    cc = s.loc["cell x cell"]
+    assert cc.n_pairs == 3 and cc.mean_delta == pytest.approx((0.5 - 0.5 + 1.0) / 3)
+    assert cc.share_negative == pytest.approx(1 / 3)
+    assert cc.spearman == pytest.approx(1.0) and cc.share_same_sign == 1.0
+    assert cc.median_abs_t == pytest.approx(0.5 / np.hypot(0.1, 0.1))
+    assert s.loc["microbe x microbe"].share_same_sign == 0.0
+    assert s.loc["all"].n_pairs == 5 and s.loc["all"].n_q05 == int((d.q < 0.05).sum())
+
+
+def test_heatmap_value_and_shared_scale():
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+
+    from smalti import pl
+
+    ta = compare.interaction_strength([make_inter(s) for s in range(3)], window=(1.0, 15.0))
+    tb = compare.interaction_strength([make_inter(s + 10) for s in range(3)], window=(1.0, 15.0))
+    # value="mean" is the default and the scale is the rule of the docstring
+    a1, a2 = pl.interaction_heatmap(ta), pl.interaction_heatmap(ta, value="mean")
+    np.testing.assert_array_equal(a1.images[0].get_array(), a2.images[0].get_array())
+    norm = a1.images[0].norm
+    assert norm.vmax == pytest.approx(np.percentile(np.abs(ta["mean"]), 99.5))
+    one = compare.shared_scale(ta)
+    assert (norm.vmax, norm.linthresh) == pytest.approx((one["vmax"], one["linthresh"]))
+    # two tables on one scale
+    both = compare.shared_scale(ta, tb)
+    allv = np.abs(np.r_[ta["mean"], tb["mean"]])
+    assert both["vmax"] == pytest.approx(np.percentile(allv, 99.5))
+    for t in (ta, tb):
+        n = pl.interaction_heatmap(t, **both).images[0].norm
+        assert (n.vmax, n.linthresh) == pytest.approx((both["vmax"], both["linthresh"]))
+    # the difference
+    d = compare.difference(ta, tb, labels=("E514", "G511"))
+    ax = pl.interaction_heatmap(d, value="delta")
+    m = ax.images[0].get_array()
+    k = d.index[(d.mark_a == "c0") & (d.mark_b == "c1")][0]
+    assert d.delta[k] in m  # the delta of a pair is drawn
+    assert "E514 − G511" in ax.get_title(loc="left")
+    assert "E514 − G511" in ax.figure.axes[-1].get_ylabel()
+    assert compare.shared_scale(d, value="delta")["vmax"] == pytest.approx(
+        np.percentile(np.abs(d.delta), 99.5)
+    )
+    with pytest.raises(ValueError, match="lacks the columns"):
+        pl.interaction_heatmap(ta, value="delta")
+    plt.close("all")
+
+
+def _condition_fit(targets: dict, seed: int):
+    """Simulate a two-type pattern with ``targets`` (as test_recovery) and fit it."""
+    from test_recovery import BURN_IN, N_SWEEPS, POISSON_COUNT, R0, SIZE_UM, SPLIT
+    from test_recovery import VOCAB as XY
+
+    from smalti.model import HomogeneousIntensity, Saturation, birth_death, quadrature
+
+    domain = Domain.rectangle(SIZE_UM, SIZE_UM, px_um=5)
+    empty = PointPattern(np.zeros((0, 2)), np.zeros(0, dtype=np.int64), XY)
+    support = {"cell": "window"}
+    quad = quadrature(domain, empty, support, spacing_um=20.0)
+    basis = RadialBasis.quadratic(120.0, 8)
+    r = np.linspace(R0, basis.r_max, 2001)
+    w = np.full(r.size, r[1] - r[0])
+    w[[0, -1]] /= 2
+    bb = basis(r)
+    gram = bb.T @ (w[:, None] * bb)
+    truth = LinearInteraction(XY, basis, saturation=Saturation(3.0, "soft"))
+    with torch.no_grad():
+        for (i, j), f in targets.items():
+            c = torch.tensor(np.linalg.solve(gram, bb.T @ (w * f(r))), dtype=truth.A.dtype)
+            truth.A[:, i, j] = truth.A[:, j, i] = c
+    intensity = HomogeneousIntensity(XY, np.full(2, np.log(POISSON_COUNT / domain.area())))
+    sim, _ = birth_death(truth, quad, empty, intensity=intensity, hard_core=HardCore({"cell": R0}),
+                         n_sweeps=N_SWEEPS, burn_in=BURN_IN, rng=np.random.default_rng(seed))  # fmt: skip
+    sm = Smalti(sim, domain, support, hard_core={"cell": R0}, interaction="linear", split=SPLIT,
+                seed=seed)  # fmt: skip
+    sm.fit(epochs=150, restore_best=False)
+    return sm
+
+
+@pytest.mark.slow
+def test_difference_finds_the_changed_pair():
+    """Same truth in both conditions except X x Y (attraction in a, none in b)."""
+    rep = lambda r: -2.0 * np.exp(-((r / 15.0) ** 2))
+    att = lambda r: 0.8 * np.exp(-((r / 25.0) ** 2))
+    cond_a = {(0, 0): rep, (0, 1): att}
+    cond_b = {(0, 0): rep}
+    window = (10.0, 120.0)
+    ta = compare.interaction_strength([_condition_fit(cond_a, s) for s in (0, 1, 2)], window=window)
+    tb = compare.interaction_strength([_condition_fit(cond_b, s) for s in (10, 11, 12)],
+                                      window=window)  # fmt: skip
+    d = compare.difference(ta, tb, labels=("a", "b"))
+    changed = (d.mark_a == "X") & (d.mark_b == "Y")
+    t = d.t.abs()
+    print("\n" + d[["mark_a", "mark_b", "mean_a", "mean_b", "delta", "t", "q"]].to_string())
+    assert t[changed].iloc[0] == t.max()  # the changed pair has the largest |t|
+    assert d.delta[changed].iloc[0] > 0  # attraction in a only: a - b > 0
+    assert (t[~changed] < t[changed].iloc[0] / 2).all()

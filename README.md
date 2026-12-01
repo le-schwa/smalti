@@ -252,6 +252,40 @@ The stars measure reproducibility between these fits, not biological
 significance, and cannot see a bias that all fits share (e.g. from the choice of
 trend).
 
+### Comparing two conditions
+
+Fit each section several times, summarise each with the same window, and take
+the difference pair by pair (a Welch test on the two sets of fits):
+
+```python
+def strength(pattern, domain, sizes, seeds=range(5)):
+    fits = []
+    for k in seeds:
+        pp_k = subsample(pattern, n={"microbe": 40_000}, seed=k)
+        sm_k = Smalti(pp_k, domain, support=…, hard_core=…, seed=k)
+        sm_k.fit()
+        fits.append(sm_k)
+    return compare.interaction_strength(fits, sizes=sizes)   # window (1, 5) diameters
+
+t_tumour = strength(pp_tumour, domain_tumour, sizes_tumour)
+t_healthy = strength(pp_healthy, domain_healthy, sizes_healthy)
+
+d = compare.difference(t_tumour, t_healthy, labels=("tumour", "healthy"))
+compare.difference_summary(d)              # per block pair: mean Δ, n with q < 0.05, ...
+
+scale = compare.shared_scale(t_tumour, t_healthy)
+smalti.pl.interaction_heatmap(t_tumour, **scale)    # both sections on one colour scale
+smalti.pl.interaction_heatmap(t_healthy, **scale)
+smalti.pl.interaction_heatmap(d, value="delta")     # Δ I_rel (tumour − healthy), with stars
+```
+
+The stars say that a difference is larger than the spread between the fits of
+the two sections, i.e. fit reproducibility; with one section per condition they
+cannot separate the condition from the section. The interaction depends on the
+density (S sums over the neighbours), so as a control thin the denser section to
+the density of the other (cells with `subsample`, the hard core held fixed) and
+repeat the comparison.
+
 ## Defaults
 
 Every default lives in one place: the signature of `Smalti` / `Smalti.fit`, three
@@ -288,7 +322,7 @@ covariates, and `sizes` for $I_\mathrm{rel}$.
 | `smalti.io` | `from_anndata`, `points_from_spatialdata`, `domain_from_spatialdata` |
 | `smalti.pp` | `check_alignment`, `support_mask`, `subsample`, `thin`, `Split`, `Covariates`, `log_density`, `signed_distance`, `expression_pcs` |
 | `smalti.model` | `RadialBasis`, `quadrature`, `LinearInteraction`, `EmbeddingInteraction`, `PinnedInteraction`, `Saturation`, `HardCore`, `GroundMarkIntensity`, `Region`, `Latent`, `GibbsModel`, `gibbs_design`, `pseudo_nll`, `loss_terms`, `fit`, `Ramp`, `birth_death` |
-| `smalti.compare` | `curves`, `compare_curves`, `interaction_strength` |
+| `smalti.compare` | `curves`, `compare_curves`, `interaction_strength`, `difference`, `difference_summary`, `shared_scale` |
 | `smalti.pl` | `pattern`, `domain`, `interaction`, `trace`, `compare_interaction`, `interaction_heatmap`, `colors` |
 
 Every plot function draws on a matplotlib axis (`ax=`) and returns it;

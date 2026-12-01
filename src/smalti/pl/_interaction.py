@@ -341,6 +341,7 @@ def compare_interaction(
 def interaction_heatmap(
     table: pd.DataFrame,
     *,
+    value: str = "mean",
     stars: bool = True,
     order: Literal["row_mean", "table"] = "row_mean",
     norm: Literal["symlog", "linear"] = "symlog",
@@ -359,22 +360,28 @@ def interaction_heatmap(
     ----------
     table : pd.DataFrame
         The result of `smalti.compare.interaction_strength` (``mean``,
-        ``stars`` and ``attrs["window"]``, ``attrs["relative"]``).
+        ``stars`` and ``attrs["window"]``, ``attrs["relative"]``), or of
+        `smalti.compare.difference` with ``value="delta"``.
+    value : str
+        The column drawn: ``"mean"`` (default) or ``"delta"`` of a
+        `smalti.compare.difference` table (its stars are those of the Welch
+        test, the labels come from ``attrs["labels"]``).
     stars : bool
         Draw ``table["stars"]`` into the cells (reproducibility between the
         fits, not biological significance).
     order : {"row_mean", "table"}
-        Within each block, sort the types by the row mean of the block's own
-        diagonal part, or keep the order of ``table``.
+        Within each block, sort the types by the row mean of ``value`` in the
+        block's own diagonal part, or keep the order of ``table``.
     norm : {"symlog", "linear"}
         ``SymLogNorm(linthresh, -vmax, vmax, base=10)`` or ``TwoSlopeNorm``
         around 0; symmetric in both cases.
     vmax : float, optional
-        Colour limit; default the 99.5th percentile of ``|mean|`` over all pairs.
+        Colour limit; default the 99.5th percentile of ``|value|`` over all pairs.
     linthresh : float, optional
-        Linear range of ``symlog``; default the 75th percentile of ``|mean|`` in
-        the block-diagonal part with the smallest median ``|mean|``. Pass
-        ``vmax`` and ``linthresh`` to put two heatmaps on one scale.
+        Linear range of ``symlog``; default the 75th percentile of ``|value|``
+        in the block-diagonal part with the smallest median ``|value|``. Pass
+        ``vmax`` and ``linthresh`` to put two heatmaps on one scale
+        (`smalti.compare.shared_scale` computes them over several tables).
     ax : Axes, optional
         Draw here; default a new figure sized by the number of types.
     **kw
@@ -388,14 +395,23 @@ def interaction_heatmap(
     --------
     >>> table = smalti.compare.interaction_strength(fits, sizes={"cell": 8.0, "microbe": 2.0})
     >>> smalti.pl.interaction_heatmap(table)
+
+    Two sections on one scale, and their difference:
+
+    >>> scale = smalti.compare.shared_scale(t_tumour, t_healthy)
+    >>> smalti.pl.interaction_heatmap(t_tumour, **scale)
+    >>> smalti.pl.interaction_heatmap(t_healthy, **scale)
+    >>> d = smalti.compare.difference(t_tumour, t_healthy, labels=("E514", "G511"))
+    >>> smalti.pl.interaction_heatmap(d, value="delta")
     """
     from matplotlib import patheffects
     from matplotlib.colors import SymLogNorm, TwoSlopeNorm
 
-    need = ["block_a", "mark_a", "block_b", "mark_b", "mean"]
+    need = ["block_a", "mark_a", "block_b", "mark_b", value]
     missing = [c for c in need if c not in table.columns]
     if missing:
         raise ValueError(f"table lacks the columns {missing}; use interaction_strength")
+    is_delta = value == "delta" and "labels" in table.attrs
     if order not in ("row_mean", "table"):
         raise ValueError(f"order must be 'row_mean' or 'table', got {order!r}")
     if norm not in ("symlog", "linear"):
@@ -414,7 +430,7 @@ def interaction_heatmap(
     has_stars = stars and "stars" in table.columns
     for row in table.itertuples(index=False):
         i, j = index[(row.block_a, row.mark_a)], index[(row.block_b, row.mark_b)]
-        M[i, j] = M[j, i] = row.mean
+        M[i, j] = M[j, i] = getattr(row, value)
         if has_stars:
             S[i, j] = S[j, i] = row.stars or ""
 
@@ -430,16 +446,12 @@ def interaction_heatmap(
     types = [types[i] for i in perm]
     block_of = block_of[perm]
 
-    absval = np.abs(table["mean"].to_numpy(dtype=float))
-    absval = absval[np.isfinite(absval)]
-    vmax = float(vmax) if vmax is not None else float(np.percentile(absval, 99.5)) or 1.0
+    from smalti.compare import _scale
+
+    default_vmax, default_linthresh = _scale([table], value)
+    vmax = (float(vmax) if vmax is not None else default_vmax) or 1.0
     if linthresh is None and norm == "symlog":
-        iu = np.triu_indices(n)
-        same = block_of[iu[0]] == block_of[iu[1]]
-        parts = [np.abs(M[iu][same & (block_of[iu[0]] == k)]) for k in range(len(blocks))]
-        parts = [p[np.isfinite(p)] for p in parts if np.isfinite(p).any()]
-        quiet = min(parts, key=np.median) if parts else absval
-        linthresh = float(np.percentile(quiet, 75)) or 1e-3
+        linthresh = default_linthresh
     colours = (
         SymLogNorm(linthresh=float(linthresh), vmin=-vmax, vmax=vmax, base=10)
         if norm == "symlog"
@@ -476,7 +488,11 @@ def interaction_heatmap(
                     color=TEXT, path_effects=pe)  # fmt: skip
 
     lo, hi = table.attrs.get("window", (None, None))
-    if table.attrs.get("relative"):
+    if is_delta:
+        la, lb = table.attrs["labels"]
+        name = r"I_\mathrm{rel}" if table.attrs.get("relative") else "I"
+        label = rf"$\Delta\,{name}$ ({la} − {lb})"
+    elif table.attrs.get("relative"):
         label = (rf"$I_\mathrm{{rel}} = \int_{{{lo:g}}}^{{{hi:g}}}"
                  r"\varphi(x(\rho_c+\rho_{c'}))\,dx$")  # fmt: skip
     elif lo is not None:
@@ -487,9 +503,17 @@ def interaction_heatmap(
     cb.set_label(label, color=TEXT)
     cb.ax.tick_params(colors=TEXT_2, labelsize=8)
     cb.outline.set_edgecolor(AXIS)
-    n_fits = int(table["n"].max()) if "n" in table.columns else 1
-    title = f"mean of {n_fits} fits" if n_fits > 1 else "one fit"
-    if has_stars and n_fits > 1:
-        title += "; * q < 0.05, ** q < 0.01, *** q < 0.001 (BH, reproducibility between fits)"
+    if is_delta:
+        la, lb = table.attrs["labels"]
+        n_a, n_b = int(table[f"n_{la}"].max()), int(table[f"n_{lb}"].max())
+        title = f"{la} − {lb}, means of {n_a} and {n_b} fits"
+        if has_stars and min(n_a, n_b) > 1:
+            title += ("; * q < 0.05, ** q < 0.01, *** q < 0.001 (Welch, BH; against the "
+                      "spread between fits)")  # fmt: skip
+    else:
+        n_fits = int(table["n"].max()) if "n" in table.columns else 1
+        title = f"mean of {n_fits} fits" if n_fits > 1 else "one fit"
+        if has_stars and n_fits > 1:
+            title += "; * q < 0.05, ** q < 0.01, *** q < 0.001 (BH, reproducibility between fits)"
     ax.set_title(title, loc="left", fontsize=9, color=TEXT, pad=fontsize + 10)
     return ax
