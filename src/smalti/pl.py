@@ -5,7 +5,13 @@ Four functions, each ``f(obj, ..., *, ax=None, **kw) -> Axes``: `pattern`
 `interaction` (pair potentials of chosen type pairs) and `trace` (PNLL per
 epoch of a fit); `compare_interaction`, small multiples of the curves of
 several models, which returns a Figure; and `interaction_heatmap`, the
-integrated strength of every pair as a matrix. Without ``ax`` each makes a new figure; none calls
+integrated strength of every pair as a matrix; `envelope`, a statistic of the
+data against the envelopes of simulations of one or more models (a Figure);
+and the maps of `smalti.tl`: `field` (one column of `smalti.tl.fields` on the
+node grid), `dominant` (the most likely type), `latent_umap` and
+`clusters_on_section` (latent clusters in the embedding and on the section,
+in the same colours, `cluster_colors`).
+Without ``ax`` each makes a new figure; none calls
 ``plt.show()``. ``**kw`` go to the central matplotlib call (named in each
 docstring). `colors` gives the colour of every coloured unit, as the plots use
 it.
@@ -971,4 +977,513 @@ def interaction_heatmap(
     if has_stars and n_fits > 1:
         title += "; * q < 0.05, ** q < 0.01, *** q < 0.001 (BH, reproducibility between fits)"
     ax.set_title(title, loc="left", fontsize=9, color=TEXT, pad=fontsize + 10)
+    return ax
+
+
+# ----------------------------------------------------------------------
+# 7. envelopes of a summary statistic
+
+_STAT_LABEL = {"G": "G(r)", "K": "K(r)", "L": "L(r)", "g": "g(r)"}
+
+
+def _with_L_minus_r(c: pd.DataFrame) -> pd.DataFrame:
+    """K or L curves as ``L(r) - r`` (``L = sqrt(K / pi)``)."""
+    c = c.copy()
+    cols = [k for k in ("observed", "mean", "lo", "hi", "lo_global", "hi_global") if k in c]
+    for k in cols:
+        v = c[k].to_numpy(dtype=float)
+        if (c.statistic == "K").any():
+            v = np.where(c.statistic == "K", np.sqrt(np.clip(v, 0, None) / np.pi), v)
+        c[k] = v - c.r.to_numpy()
+    return c
+
+
+def envelope(
+    curves: pd.DataFrame | Mapping[str, pd.DataFrame],
+    tests: pd.DataFrame | Mapping[str, pd.DataFrame] | None = None,
+    pairs: Sequence[tuple[str, str]] | None = None,
+    *,
+    transform: Literal["L-r"] | None = None,
+    ncols: int = 3,
+    pointwise: bool = True,
+    r_min: float | None = None,
+) -> Figure:
+    """The observed statistic against the envelopes of simulations, one panel per pair.
+
+    The observed curve (dark), the mean of the simulations (dashed), the
+    global rank envelope (band) and, thin, the pointwise envelope; the p-value
+    of the global test in the title. With several models (mappings), one
+    colour per model (slots of `CATEGORICAL`) and one band each; the observed
+    curve is the first model's (all models are compared with the same data).
+
+    Parameters
+    ----------
+    curves : DataFrame or mapping of str to DataFrame
+        From `smalti.evaluate.envelope` (or `Smalti.envelope`).
+    tests : DataFrame or mapping of str to DataFrame, optional
+        The test tables, for the p-values (BH-adjusted, ``p_bh``).
+    pairs : sequence of (str, str), optional
+        ``(type_a, type_b)`` labels as in the tables; all by default.
+    transform : {None, "L-r"}
+        ``"L-r"`` draws ``L(r) - r`` for K and L curves (0 under complete
+        spatial randomness).
+    ncols : int
+        Panels per row.
+    pointwise : bool
+        Draw the pointwise envelope.
+    r_min : float, optional
+        Lower end of the x axis (e.g. a hard-core radius).
+
+    Returns
+    -------
+    Figure
+        The panels are ``fig.axes``, in the order of the pairs.
+
+    Examples
+    --------
+    >>> curves, tests = sm.envelope("pcf", [("block:cell", "block:cell")])
+    >>> fig = smalti.pl.envelope(curves, tests)
+    """
+    models = dict(curves) if isinstance(curves, Mapping) else {"model": curves}
+    tests_by = (
+        dict(tests)
+        if isinstance(tests, Mapping)
+        else ({next(iter(models)): tests} if tests is not None else {})
+    )
+    if len(models) > len(CATEGORICAL):
+        raise ValueError(f"at most {len(CATEGORICAL)} models")
+    if transform not in (None, "L-r"):
+        raise ValueError(f"transform must be None or 'L-r', got {transform!r}")
+    first = next(iter(models.values()))
+    stats_present = set(first.statistic)
+    if transform == "L-r":
+        if not stats_present <= {"K", "L"}:
+            raise ValueError("transform='L-r' is for K or L curves")
+        models = {m: _with_L_minus_r(c) for m, c in models.items()}
+        first = next(iter(models.values()))
+    if pairs is None:
+        pairs = list(dict.fromkeys(zip(first.type_a, first.type_b)))
+    if not pairs:
+        raise ValueError("no pairs to draw")
+    plt = _import_matplotlib()
+    ncols = max(1, min(int(ncols), len(pairs)))
+    nrows = -(-len(pairs) // ncols)
+    extra = 0.18 * len(models) if tests_by else 0.0  # one title line per p-value
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.2 * ncols, (2.9 + extra) * nrows + 0.9),
+                             squeeze=False, layout="constrained")  # fmt: skip
+    axes = axes.ravel()
+    for ax in axes[len(pairs) :]:
+        fig.delaxes(ax)
+    one = len(models) == 1
+    for ax, (a, b) in zip(axes, pairs):
+        p_text = []
+        for k, (m, c) in enumerate(models.items()):
+            g = c[(c.type_a == a) & (c.type_b == b)]
+            if r_min is not None:
+                g = g[g.r >= r_min]
+            if not len(g):
+                continue
+            color = CATEGORICAL[k]
+            r = g.r.to_numpy()
+            ax.fill_between(r, g.lo_global, g.hi_global, color=color, alpha=0.22, lw=0, zorder=1)
+            if pointwise:
+                for col in ("lo", "hi"):
+                    ax.plot(r, g[col], color=color, lw=0.6, alpha=0.7, zorder=2)
+            ax.plot(r, g["mean"], color=color, lw=1.0, ls="--", zorder=3)
+            if k == 0:
+                ax.plot(r, g.observed, color=TEXT, lw=LINE_WIDTH, zorder=4)
+            t = tests_by.get(m)
+            if t is not None:
+                row = t[(t.type_a == a) & (t.type_b == b)]
+                if len(row):
+                    pv = float(row.p_bh.iloc[0])
+                    p_text.append(f"p = {pv:.3g} (BH)" if one else f"{m}: p = {pv:.3g} (BH)")
+        stat = str(first.statistic.iloc[0])
+        title = f"{a} × {b}"
+        ax.set_title("\n".join([title, *p_text]), loc="left",
+                     fontsize=9)  # fmt: skip
+        if transform is None and stat == "g":
+            ax.axhline(1.0, color=TEXT_2, lw=0.6, zorder=0)
+        if transform == "L-r":
+            ax.axhline(0.0, color=TEXT_2, lw=0.6, zorder=0)
+        _style(ax, grid=True)
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    handles = [Line2D([], [], color=TEXT, lw=LINE_WIDTH, label="observed")]
+    for k, m in enumerate(models):
+        color = CATEGORICAL[k]
+        name = "" if one else f"{m}: "
+        handles += [
+            Line2D([], [], color=color, lw=1.0, ls="--", label=f"{name}mean of simulations"),
+            Patch(facecolor=color, alpha=0.22, label=f"{name}global envelope"),
+        ]
+    if pointwise:
+        handles.append(Line2D([], [], color=TEXT_2, lw=0.6, label="pointwise envelope"))
+    fig.legend(handles=handles, loc="outside lower center", ncol=min(len(handles), 3),
+               frameon=False, fontsize=9, labelcolor=TEXT)  # fmt: skip
+    for k, ax in enumerate(axes[: len(pairs)]):
+        if k + ncols >= len(pairs):  # the lowest panel of its column
+            ax.set_xlabel("distance r (µm)", fontsize=9, color=TEXT)
+    stat = str(first.statistic.iloc[0])
+    ylab = "L(r) − r" if transform == "L-r" else _STAT_LABEL.get(stat, stat)
+    fig.supylabel(ylab, fontsize=10, color=TEXT)
+    return fig
+
+
+# ----------------------------------------------------------------------
+# 8. maps of the trend and the latent clusters (smalti.tl)
+
+
+def _node_grid(fields: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, tuple, tuple[int, int]]:
+    """``(row, col, extent, shape)`` of the nodes on their grid (pixel = node spacing)."""
+    x, y = fields.x.to_numpy(dtype=float), fields.y.to_numpy(dtype=float)
+    s = fields.attrs.get("spacing_um")
+    if not s:
+        ux = np.unique(x)
+        s = float(np.diff(ux).min()) if len(ux) > 1 else 1.0
+    x0, y0 = x.min(), y.min()
+    col = np.rint((x - x0) / s).astype(np.int64)
+    row = np.rint((y - y0) / s).astype(np.int64)
+    shape = (int(row.max()) + 1, int(col.max()) + 1)
+    extent = (x0 - s / 2, x0 + (shape[1] - 0.5) * s, y0 - s / 2, y0 + (shape[0] - 0.5) * s)
+    return row, col, extent, shape
+
+
+def _outline(ax: Axes, domain: Domain, max_px: int = 1500) -> None:
+    """Boundaries of the compartments of ``domain`` as thin lines."""
+    labels = np.asarray(domain.labels)
+    step = max(1, int(np.ceil(max(labels.shape) / max_px)))
+    lab = labels[::step, ::step]
+    rows, cols = (
+        np.arange(lab.shape[0]) * step + step / 2,
+        np.arange(lab.shape[1]) * step + step / 2,
+    )
+    xy = (
+        domain._index_to_um(rows, np.zeros_like(rows))[:, 1],
+        domain._index_to_um(np.zeros_like(cols), cols)[:, 0],
+    )
+    for k in sorted(domain.names):
+        mask = (lab == k).astype(float)
+        if mask.any():
+            ax.contour(xy[1], xy[0], mask, levels=[0.5], colors=TEXT_2, linewidths=0.5, zorder=3)
+
+
+def _map_axes(ax: Axes, title: str, extent: tuple | None = None) -> None:
+    if extent is not None:
+        ax.set_xlim(extent[0], extent[1])
+        ax.set_ylim(extent[2], extent[3])
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlabel("x (µm)")
+    ax.set_ylabel("y (µm)")
+    ax.set_title(title, loc="left", fontsize=10)
+    _style(ax)
+
+
+def field(
+    fields: pd.DataFrame,
+    column: str,
+    *,
+    domain: Domain | None = None,
+    log: bool = True,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    cmap: str = "viridis",
+    ax: Axes | None = None,
+    **kw,
+) -> Axes:
+    """One column of `smalti.tl.fields` as a map on the node grid.
+
+    Every node is one pixel of the size of the node spacing (``imshow`` with
+    its ``extent``, y up as in `domain`); nodes without a value are blank.
+
+    Parameters
+    ----------
+    fields : pd.DataFrame
+        From `smalti.tl.fields`.
+    column : str
+        A numeric column. ``log_lambda:<block>:<mark>`` holds natural logs:
+        it is drawn as ``log10 lambda`` (``log=True``) or ``lambda``.
+        Other columns are drawn as ``log10`` of the value with ``log=True``
+        (intensities, ``total:<block>``) or as they are.
+    domain : Domain, optional
+        Draw the boundaries of its compartments.
+    log : bool
+        Logarithmic colour scale (base 10).
+    vmin, vmax : float, optional
+        Limits of the colour scale, in the drawn units (e.g. ``log10``); set
+        them to share one scale between maps.
+    cmap : str
+        A sequential colormap.
+    ax : Axes, optional
+    **kw
+        Passed to ``ax.imshow``.
+
+    Returns
+    -------
+    Axes
+        With a colorbar.
+
+    Examples
+    --------
+    >>> f = smalti.tl.fields(sm)
+    >>> smalti.pl.field(f, "log_lambda:cell:TA cells", domain=sm.domain, vmin=-6, vmax=-3)
+    """
+    if column not in fields.columns:
+        raise ValueError(f"unknown column {column!r}")
+    v = fields[column]
+    import pandas as pd
+
+    if not pd.api.types.is_numeric_dtype(v):
+        raise TypeError(f"{column!r} is not numeric; draw the most likely type with pl.dominant")
+    v = v.to_numpy(dtype=float)
+    if column.startswith("log_lambda:"):
+        v = v / np.log(10) if log else np.exp(v)
+        label = ("log10 λ" if log else "λ") + " (points / µm²)"
+    elif log:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            v = np.where(v > 0, np.log10(np.where(v > 0, v, 1.0)), np.nan)
+        label = f"log10 {column}"
+    else:
+        label = column
+    row, col, extent, shape = _node_grid(fields)
+    img = np.full(shape, np.nan)
+    img[row, col] = v
+    ax = _axes(ax, (6.5, 5.5))
+    style = {"cmap": cmap, "vmin": vmin, "vmax": vmax, "interpolation": "nearest"} | kw
+    im = ax.imshow(img, extent=extent, origin="lower", **style)
+    if domain is not None:
+        _outline(ax, domain)
+    cb = ax.figure.colorbar(im, ax=ax, shrink=0.8)
+    cb.set_label(label, color=TEXT)
+    cb.outline.set_visible(False)
+    _map_axes(ax, column, extent)
+    return ax
+
+
+def dominant(
+    fields: pd.DataFrame,
+    block: str,
+    *,
+    types: Sequence[str] | None = None,
+    domain: Domain | None = None,
+    ax: Axes | None = None,
+    **kw,
+) -> Axes:
+    """The most likely type of a block at every node (``dominant:<block>`` of `smalti.tl.fields`).
+
+    Colours as in `pattern` with ``color_by="type"``: the slots of
+    `CATEGORICAL` go to the coloured types in vocabulary order. Without
+    ``types``, the types that are most likely somewhere are coloured if they
+    are at most 8; otherwise the 7 most often dominant, the others grey
+    (``other``). Pass ``types`` to give several maps the same colours.
+
+    Parameters
+    ----------
+    fields : pd.DataFrame
+        From `smalti.tl.fields`.
+    block : str
+    types : sequence of str, optional
+        Marks of the block to colour (at most 8), in any order.
+    domain : Domain, optional
+        Draw the boundaries of its compartments.
+    ax : Axes, optional
+    **kw
+        Passed to ``ax.imshow``.
+
+    Returns
+    -------
+    Axes
+
+    Examples
+    --------
+    >>> smalti.pl.dominant(smalti.tl.fields(sm), "cell", domain=sm.domain)
+    """
+    from matplotlib.colors import to_rgba
+
+    column = f"dominant:{block}"
+    if column not in fields.columns:
+        raise ValueError(f"no column {column!r}; blocks are {fields.attrs.get('blocks')}")
+    vals = fields[column].to_numpy(dtype=object)
+    vocab = fields.attrs.get("vocab")
+    marks = [m for b, m in vocab if b == block] if vocab else sorted({v for v in vals if v})
+    counts = {m: int((vals == m).sum()) for m in marks}
+    if types is not None:
+        unknown = [t for t in types if t not in marks]
+        if unknown:
+            raise ValueError(f"unknown {block} types {unknown}")
+        if len(set(types)) > len(CATEGORICAL):
+            raise ValueError(f"at most {len(CATEGORICAL)} types")
+        shown = [m for m in marks if m in set(types)]
+    else:
+        present = [m for m in marks if counts[m]]
+        if len(present) <= len(CATEGORICAL):
+            shown = present
+        else:
+            top = sorted(present, key=lambda m: (-counts[m], marks.index(m)))
+            shown = [m for m in present if m in set(top[: len(CATEGORICAL) - 1])]
+    color = dict(zip(shown, CATEGORICAL))
+    row, col, extent, shape = _node_grid(fields)
+    img = np.zeros((*shape, 4))
+    for m in marks:
+        sel = vals == m
+        img[row[sel], col[sel]] = to_rgba(color.get(m, OTHER))
+    ax = _axes(ax, (7.5, 5.5))
+    ax.imshow(img, extent=extent, origin="lower", interpolation="nearest", **kw)
+    if domain is not None:
+        _outline(ax, domain)
+    handles = [_patch(color[m], f"{m} ({counts[m]:,} nodes)") for m in shown if counts[m]]
+    n_other = sum(1 for m in marks if m not in color and counts[m])
+    if n_other:
+        handles.append(_patch(OTHER, f"other ({n_other} types)"))
+    _legend(ax, handles, outside=True)
+    _map_axes(ax, f"most likely {block} type (trend)", extent)
+    return ax
+
+
+def cluster_colors(k: int) -> list[str]:
+    """Colours of clusters ``0 .. k-1``: viridis along the order (the latent PC1).
+
+    As in the workshop paper: ``viridis`` at ``linspace(0.04, 0.96, k)``, so
+    neighbouring numbers are neighbouring positions on the leading latent
+    axis. `latent_umap` and `clusters_on_section` both use it.
+    """
+    import matplotlib as mpl
+    from matplotlib.colors import to_hex
+
+    cmap = mpl.colormaps["viridis"]
+    return [to_hex(cmap(x)) for x in np.linspace(0.04, 0.96, max(int(k), 1))]
+
+
+def _cluster_handles(clusters: np.ndarray, colors: list[str]) -> list:
+    return [_dot(colors[c], f"cluster {c} ({int((clusters == c).sum()):,} nodes)")
+            for c in range(len(colors)) if (clusters == c).any()]  # fmt: skip
+
+
+def latent_umap(
+    embedding,
+    clusters: np.ndarray,
+    *,
+    max_points: int | None = 30_000,
+    seed: int = 0,
+    ax: Axes | None = None,
+    **kw,
+) -> Axes:
+    """The UMAP of the latent field, coloured by cluster (`cluster_colors`, i.e. along PC1).
+
+    Parameters
+    ----------
+    embedding : np.ndarray or (np.ndarray, np.ndarray)
+        From `smalti.tl.latent_umap` (also with ``subsample``).
+    clusters : np.ndarray
+        (M,) cluster per node from `smalti.tl.latent_clusters`.
+    max_points : int or None
+        Draw a random subset of at most this many nodes (30 000, as in the
+        paper); the legend counts all.
+    seed : int
+        Seed of the subset.
+    ax : Axes, optional
+    **kw
+        Passed to ``ax.scatter``.
+
+    Returns
+    -------
+    Axes
+
+    Examples
+    --------
+    >>> emb = smalti.tl.latent_umap(sm)
+    >>> labels, _ = smalti.tl.latent_clusters(sm, embedding=emb)
+    >>> smalti.pl.latent_umap(emb, labels)
+    """
+    clusters = np.asarray(clusters)
+    if isinstance(embedding, tuple):
+        emb, idx = embedding
+        lab = clusters[idx] if len(clusters) != len(emb) else clusters
+    else:
+        emb, lab = embedding, clusters
+    emb = np.asarray(emb)
+    if len(emb) != len(lab):
+        raise ValueError("embedding and clusters do not match")
+    k = int(lab.max()) + 1
+    colors = cluster_colors(k)
+    keep = np.flatnonzero(lab >= 0)
+    if max_points is not None and len(keep) > max_points:
+        keep = np.sort(np.random.default_rng(seed).choice(keep, int(max_points), replace=False))
+    ax = _axes(ax, (6.5, 5.5))
+    style = {"s": 1.2, "linewidths": 0, "alpha": 0.5, "rasterized": True} | kw
+    ax.scatter(emb[keep, 0], emb[keep, 1], c=[colors[c] for c in lab[keep]], **style)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_xlabel("UMAP 1")
+    ax.set_ylabel("UMAP 2")
+    ax.set_title(f"latent field: UMAP, {k} clusters (colour = rank along latent PC1)",
+                 loc="left", fontsize=10)  # fmt: skip
+    _legend(ax, _cluster_handles(lab[lab >= 0], colors), outside=True)
+    _style(ax)
+    return ax
+
+
+def clusters_on_section(
+    fields: pd.DataFrame,
+    clusters: np.ndarray,
+    *,
+    domain: Domain | None = None,
+    pattern: PointPattern | None = None,
+    max_points: int = 50_000,
+    ax: Axes | None = None,
+    **kw,
+) -> Axes:
+    """The latent clusters on the section: every node a pixel in its cluster's colour.
+
+    The same colours as `latent_umap` (`cluster_colors`). Nodes with cluster
+    -1 (outside a subsample) are blank.
+
+    Parameters
+    ----------
+    fields : pd.DataFrame
+        From `smalti.tl.fields` (gives the node positions).
+    clusters : np.ndarray
+        (M,) cluster per node.
+    domain : Domain, optional
+        Draw the boundaries of its compartments.
+    pattern : PointPattern, optional
+        Draw its points on top, small and dark (a random subset of at most
+        ``max_points``).
+    ax : Axes, optional
+    **kw
+        Passed to ``ax.imshow``.
+
+    Returns
+    -------
+    Axes
+
+    Examples
+    --------
+    >>> smalti.pl.clusters_on_section(sm.fields(), labels, domain=sm.domain)
+    """
+    from matplotlib.colors import to_rgba
+
+    clusters = np.asarray(clusters)
+    if len(clusters) != len(fields):
+        raise ValueError("one cluster per node (row of fields) is needed")
+    k = int(clusters.max()) + 1
+    colors = cluster_colors(k)
+    row, col, extent, shape = _node_grid(fields)
+    img = np.zeros((*shape, 4))
+    for c in range(k):
+        sel = clusters == c
+        img[row[sel], col[sel]] = to_rgba(colors[c])
+    ax = _axes(ax, (7.5, 6.0))
+    ax.imshow(img, extent=extent, origin="lower", interpolation="nearest", **kw)
+    if domain is not None:
+        _outline(ax, domain)
+    if pattern is not None:
+        idx = np.arange(pattern.n)
+        if len(idx) > max_points:
+            idx = np.sort(np.random.default_rng(0).choice(idx, max_points, replace=False))
+        ax.scatter(pattern.xy[idx, 0], pattern.xy[idx, 1], s=0.3, c=TEXT, linewidths=0,
+                   alpha=0.4, rasterized=True, zorder=4)  # fmt: skip
+    _legend(ax, _cluster_handles(clusters[clusters >= 0], colors), outside=True)
+    _map_axes(ax, "latent clusters on the section (colour = rank along latent PC1)", extent)
     return ax

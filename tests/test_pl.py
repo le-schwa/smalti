@@ -489,3 +489,54 @@ def test_interaction_heatmap():
     assert type(ax.images[0].norm).__name__ == "TwoSlopeNorm"
     cb_label = ax.figure.axes[-1].get_ylabel()
     assert "I_" in cb_label and "rel" in cb_label
+
+
+# ----------------------------------------------------------------------
+# maps of smalti.tl
+
+
+def _tl_fields():
+    from test_tl import toy_fields
+
+    f, expected = toy_fields()
+    f["y"] = np.tile([0.0, 10.0, 20.0], 50)
+    f["x"] = np.repeat(np.arange(50) * 10.0, 3)
+    f["total:cell"] = np.linspace(0.001, 0.01, len(f))
+    f["log_lambda:cell:A"] = np.log(f["total:cell"] / 2)
+    f["dominant:cell"] = np.where(expected == 0, "A", "B").astype(object)
+    f.attrs |= {"vocab": [("cell", "A"), ("cell", "B")], "blocks": ["cell"]}
+    return f, expected
+
+
+def test_field_and_dominant_maps():
+    f, _ = _tl_fields()
+    ax = pl.field(f, "total:cell")
+    im = ax.get_images()[0]
+    assert im.get_array().shape == (3, 50)
+    assert im.get_extent() == [-5.0, 495.0, -5.0, 25.0]  # pixel = node spacing, y up
+    lo, hi = np.log10(0.001), np.log10(0.01)
+    np.testing.assert_allclose([np.nanmin(im.get_array()), np.nanmax(im.get_array())], [lo, hi])
+    ax = pl.field(f, "log_lambda:cell:A", vmin=-4, vmax=-2)
+    assert ax.get_images()[0].get_clim() == (-4, -2)
+    with pytest.raises(TypeError, match="dominant"):
+        pl.field(f, "dominant:cell")
+    ax = pl.dominant(f, "cell")
+    labels = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert labels == ["A (60 nodes)", "B (90 nodes)"]
+
+
+def test_cluster_colours_are_the_same_in_umap_and_on_the_section():
+    f, labels = _tl_fields()
+    emb = f[["z_shared_0", "z_shared_1"]].to_numpy()
+    ax1 = pl.latent_umap(emb, labels)
+    ax2 = pl.clusters_on_section(f, labels)
+    colours = pl.cluster_colors(3)
+    leg1 = [to_hex(h.get_markerfacecolor()) for h in ax1.get_legend().legend_handles]
+    leg2 = [to_hex(h.get_markerfacecolor()) for h in ax2.get_legend().legend_handles]
+    assert leg1 == leg2 == colours
+    pts = ax1.collections[0].get_facecolors()
+    np.testing.assert_allclose(pts[:, :3], [to_rgb(colours[c]) for c in labels], atol=1e-6)
+    img = ax2.get_images()[0].get_array()
+    # node (x = 0, y = 0) is the first row of fields: its colour, at row 0, col 0
+    np.testing.assert_allclose(img[0, 0, :3], to_rgb(colours[labels[0]]), atol=1e-6)
+    assert "cluster 0 (60 nodes)" in [t.get_text() for t in ax1.get_legend().get_texts()]

@@ -489,6 +489,174 @@ class Smalti:
         return birth_death(self.model, **args)
 
     # ------------------------------------------------------------------
+    # evaluation
+
+    def envelope(
+        self,
+        statistic: Literal["G", "K", "L", "pcf"] = "pcf",
+        pairs: Sequence | None = None,
+        n_sim: int = 39,
+        r: np.ndarray | Sequence[float] | None = None,
+        *,
+        correction: str | None = None,
+        bandwidth: float | None = None,
+        part: str = "fit",
+        alpha: float = 0.05,
+        r_range: tuple[float, float] | None = None,
+        seed: int = 0,
+        n_jobs: int = 1,
+        simulated: Sequence[PointPattern] | None = None,
+        **birth_death_kw,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Envelope of a summary statistic from simulations of the model.
+
+        A thin wrapper: `smalti.evaluate.simulate_many` (``n_sim`` chains),
+        the statistic of `smalti.evaluate.stats` on the part ``part`` of the
+        split and on every simulation, and `smalti.evaluate.envelope`.
+
+        Parameters
+        ----------
+        statistic : {"G", "K", "L", "pcf"}
+            `nearest_neighbour_G`, `k_function`, `l_function` or
+            `pair_correlation`.
+        pairs : sequence of (type, type)
+            Types as ``(block, mark)``, a unique mark or ``"block:<name>"``.
+        n_sim : int
+            Number of simulations (ignored with ``simulated``).
+        r : array, optional
+            Distances; by default `smalti.evaluate.stats.default_r` per pair.
+        correction : str, optional
+            Edge correction; the default of the statistic.
+        bandwidth : float, optional
+            Kernel half-width of ``"pcf"``.
+        part : str
+            The observed pattern: ``"fit"`` (default) is at the intensity the
+            model simulates; another part is thinned with another fraction.
+        alpha, r_range
+            See `smalti.evaluate.envelope`.
+        seed, n_jobs, **birth_death_kw
+            See `smalti.evaluate.simulate_many`.
+        simulated : sequence of PointPattern, optional
+            Simulations to reuse (e.g. for several statistics).
+
+        Returns
+        -------
+        curves, tests : pd.DataFrame
+            See `smalti.evaluate.envelope`.
+
+        Examples
+        --------
+        >>> curves, tests = sm.envelope("pcf", [("block:cell", "block:cell")], n_sim=39)
+        >>> smalti.pl.envelope(curves, tests)
+        """
+        from functools import partial
+
+        from smalti.evaluate import envelopes, stats
+
+        funcs = {
+            "G": stats.nearest_neighbour_G,
+            "K": stats.k_function,
+            "L": stats.l_function,
+            "pcf": stats.pair_correlation,
+        }
+        if statistic not in funcs:
+            raise ValueError(f"statistic must be one of {list(funcs)}, got {statistic!r}")
+        if not pairs:
+            raise ValueError("give the pairs of types, e.g. [('block:cell', 'block:cell')]")
+        kw = {"domain": self.domain, "support": self.support, "pairs": pairs, "r": r}
+        if correction is not None:
+            kw["correction"] = correction
+        if statistic != "G":
+            kw["bandwidth"] = bandwidth
+        stat = partial(funcs[statistic], **kw)
+        if simulated is None:
+            simulated = envelopes.simulate_many(
+                self, n_sim, seed=seed, n_jobs=n_jobs, **birth_death_kw
+            )
+        return envelopes.envelope(stat, self.split[part], simulated, alpha=alpha, r_range=r_range)
+
+    def mark_accuracy(
+        self,
+        part: str = "test",
+        by: Literal["compartment"] | None = None,
+        top_k: Sequence[int] = (1, 3, 5),
+        within: Literal["block", "all"] = "block",
+    ) -> pd.DataFrame:
+        """Accuracy of the type prediction ``p(c | u)`` against the base rate.
+
+        See `smalti.evaluate.mark_accuracy`; ``within="all"`` ranks the types
+        of all blocks allowed at the point.
+
+        Examples
+        --------
+        >>> sm.mark_accuracy("test", by="compartment")
+        """
+        from smalti.evaluate.marks import mark_accuracy
+
+        return mark_accuracy(self, part, by=by, top_k=top_k, within=within)
+
+    def block_accuracy(
+        self, part: str = "test", by: Literal["compartment"] | None = None
+    ) -> pd.DataFrame:
+        """Accuracy of the block prediction ``p(B | u)`` where two or more blocks are allowed.
+
+        See `smalti.evaluate.block_accuracy`.
+
+        Examples
+        --------
+        >>> sm.block_accuracy("test", by="compartment")
+        """
+        from smalti.evaluate.marks import block_accuracy
+
+        return block_accuracy(self, part, by=by)
+
+    # ------------------------------------------------------------------
+    # trend and latent field
+
+    def fields(self, *, scale: str = "fit") -> pd.DataFrame:
+        """The fitted trend ``lambda_c(u)`` (and ``z(u)``) at the nodes; see `smalti.tl.fields`.
+
+        Examples
+        --------
+        >>> f = sm.fields()
+        """
+        from smalti import tl
+
+        return tl.fields(self, scale=scale)
+
+    def latent_umap(self, **kw):
+        """UMAP of the latent field at the nodes; see `smalti.tl.latent_umap`.
+
+        Raises
+        ------
+        ValueError
+            For a model without a latent field.
+
+        Examples
+        --------
+        >>> emb = sm.latent_umap(seed=0)
+        """
+        from smalti import tl
+
+        return tl.latent_umap(self, **kw)
+
+    def latent_clusters(self, **kw):
+        """Clusters of the latent field, numbered along its PC1; see `smalti.tl.latent_clusters`.
+
+        Raises
+        ------
+        ValueError
+            For a model without a latent field.
+
+        Examples
+        --------
+        >>> labels, table = sm.latent_clusters(k=8, embedding=sm.latent_umap())
+        """
+        from smalti import tl
+
+        return tl.latent_clusters(self, **kw)
+
+    # ------------------------------------------------------------------
     # save / load
 
     def save(self, path: str | Path) -> None:
@@ -741,6 +909,34 @@ class _SmaltiPlots:
             self._sm, window=window, sizes=sizes, hard_core=self._sm.hard_core, n_x=n_x
         )
         return pl.interaction_heatmap(table, **kw)
+
+    def field(self, column: str, *, fields: pd.DataFrame | None = None, **kw):
+        """`smalti.pl.field` of a column of ``sm.fields()`` (or ``fields``) on ``sm.domain``."""
+        from smalti import pl
+
+        f = self._sm.fields() if fields is None else fields
+        return pl.field(f, column, **({"domain": self._sm.domain} | kw))
+
+    def dominant(self, block: str, *, fields: pd.DataFrame | None = None, **kw):
+        """`smalti.pl.dominant` of ``sm.fields()`` (or ``fields``) on ``sm.domain``."""
+        from smalti import pl
+
+        f = self._sm.fields() if fields is None else fields
+        return pl.dominant(f, block, **({"domain": self._sm.domain} | kw))
+
+    def latent_umap(self, embedding, clusters, **kw):
+        """`smalti.pl.latent_umap` (the embedding and clusters of `Smalti.latent_umap` /
+        `Smalti.latent_clusters`)."""
+        from smalti import pl
+
+        return pl.latent_umap(embedding, clusters, **kw)
+
+    def clusters_on_section(self, clusters, *, fields: pd.DataFrame | None = None, **kw):
+        """`smalti.pl.clusters_on_section` on ``sm.fields()`` (or ``fields``) and ``sm.domain``."""
+        from smalti import pl
+
+        f = self._sm.fields() if fields is None else fields
+        return pl.clusters_on_section(f, clusters, **({"domain": self._sm.domain} | kw))
 
 
 def _same_basis(a: RadialBasis, b: RadialBasis) -> bool:

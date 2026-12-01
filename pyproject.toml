@@ -27,6 +27,10 @@ spatialdata = [
 plot = [
     "matplotlib>=3.11.2",
 ]
+latent = [
+    "umap-learn>=0.6.0",
+    "scikit-learn>=1.9.1",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.27,<0.12.0"]

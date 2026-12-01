@@ -4958,6 +4958,10 @@ expression = [
     { name = "scanpy", version = "1.12.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*'" },
     { name = "scanpy", version = "1.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
 ]
+latent = [
+    { name = "scikit-learn" },
+    { name = "umap-learn" },
+]
 plot = [
     { name = "matplotlib" },
 ]
@@ -4986,11 +4990,13 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "pandas", specifier = ">=3.1.0" },
     { name = "scanpy", marker = "extra == 'expression'", specifier = ">=1.11.5" },
+    { name = "scikit-learn", marker = "extra == 'latent'", specifier = ">=1.9.1" },
     { name = "scipy", specifier = ">=1.17.1" },
     { name = "spatialdata", marker = "extra == 'spatialdata'", specifier = ">=0.7.3" },
     { name = "torch", specifier = ">=2.15.0" },
+    { name = "umap-learn", marker = "extra == 'latent'", specifier = ">=0.6.0" },
 ]
-provides-extras = ["expression", "anndata", "spatialdata", "plot"]
+provides-extras = ["expression", "anndata", "spatialdata", "plot", "latent"]
 
 [package.metadata.requires-dev]
 dev = [
