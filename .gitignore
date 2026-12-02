@@ -18,8 +18,9 @@ dist/
 # OS
 .DS_Store
 
-# Local data (raw GEO files, converted outputs)
-/data/
+# Local data (raw GEO files, converted outputs); only data/README.md is tracked
+/data/*
+!/data/README.md
 
 # Example outputs (figures)
 /examples/ntekas/out/

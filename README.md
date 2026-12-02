@@ -25,6 +25,7 @@ cells and microbial reads.
 
 Installation, tutorials and the API reference will be on
 [Read the Docs](https://smalti.readthedocs.io). <!-- TODO: the docs are not live yet -->
+The example data (Ntekas et al.) and how to download them: [data/README.md](data/README.md).
 
 ## Installation
 
