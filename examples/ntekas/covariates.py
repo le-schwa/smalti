@@ -7,13 +7,20 @@ The 11 channels of st-analysis's ``recommended-sat`` configuration
 lumen depth, standardised over the nodes. Every channel is built from the FIT
 split only.
 
+Two files (see ``latent_covariates.py``): ``out/covariates_ref_nodens.npz``,
+the default, without the two log density channels (smoothed counts of the
+fitted points give the trend a self-signal and bias the interaction,
+``studies/identifiability``), and ``out/covariates_ref_nb68.npz`` with all 11
+channels, only to reproduce st-analysis nb68 / the workshop paper and to load
+the saved reference fits of ``fit_latent.py``. Standardisation is per channel,
+so the 9 channels are the same in both files.
+
 Same data, split, quadrature (20 µm) and support as the other examples. The
 expression comes from the cell AnnData of the reference
 (``st-analysis/data/processed/<gsm>_cell_host.h5ad``, read directly). The
 ``ref`` export carries no cell id, so cells are linked to its rows by exact
 coordinates (``obsm["spatial"]``); every fit cell must match exactly one row.
-Writes ``out/covariates_ref_smalti.npz`` (values, names, node xy). Needs the
-``expression`` extra:
+Writes the two files (values, names, node xy). Needs the ``expression`` extra:
 
     uv run --extra expression python examples/ntekas/covariates.py
 """
@@ -105,10 +112,10 @@ expr = expression_pcs(
 )
 timings["expression PCs"] = time.perf_counter() - t
 t = time.perf_counter()
-dens_m = log_density(
-    fit_pp, quad, block="microbe", bandwidth_um=DENSITY_BANDWIDTH_UM, name="mic:logdens"
-)
-dens_c = log_density(fit_pp, quad, block="cell", bandwidth_um=DENSITY_BANDWIDTH_UM)
+# the nb68 density channels, only for the reproduction file (warn=False: on purpose)
+dens_m = log_density(fit_pp, quad, block="microbe", bandwidth_um=DENSITY_BANDWIDTH_UM,
+                     name="mic:logdens", warn=False)  # fmt: skip
+dens_c = log_density(fit_pp, quad, block="cell", bandwidth_um=DENSITY_BANDWIDTH_UM, warn=False)
 timings["log densities"] = time.perf_counter() - t
 t = time.perf_counter()
 depth = signed_distance(domain, quad, "lumen")
@@ -141,7 +148,11 @@ print(
 )
 
 OUT.mkdir(exist_ok=True)
-path = OUT / "covariates_ref_smalti.npz"
-np.savez(path, values=cov.values, names=np.array(cov.names), xy=quad.xy)
-print(f"\nsaved {path} ({cov.values.shape[0]:,} nodes x {cov.n_channels} channels)")
+keep = [i for i, n in enumerate(cov.names) if n not in ("mic:logdens", "cell:logdens")]
+for path, values, names in (
+    (OUT / "covariates_ref_nb68.npz", cov.values, list(cov.names)),
+    (OUT / "covariates_ref_nodens.npz", cov.values[:, keep], [cov.names[i] for i in keep]),
+):
+    np.savez(path, values=values, names=np.array(names), xy=quad.xy)
+    print(f"\nsaved {path} ({values.shape[0]:,} nodes x {values.shape[1]} channels)")
 print(f"total {time.perf_counter() - t_all:.1f} s")

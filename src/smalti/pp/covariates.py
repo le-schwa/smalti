@@ -1,12 +1,19 @@
 """Covariate channels tabulated on the quadrature nodes.
 
 A `Covariates` holds per-node channels such as smoothed expression principal
-components, a local log point density or a signed distance to a compartment
-boundary: `expression_pcs` smooths principal components of host
-expression onto the nodes, `log_density` gives the log of a smoothed point
-count of one block and `signed_distance` the signed depth relative to a
-compartment boundary. Together they are the encoder input of the latent field
-of the workshop paper (Schwarzmeier & Müller, 2026).
+components or a signed distance to a compartment boundary: `expression_pcs`
+smooths principal components of host expression onto the nodes and
+`signed_distance` gives the signed depth relative to a compartment boundary.
+These are the encoder input of the latent field.
+
+`log_density`, the log of a smoothed point count of one block, is kept for
+diagnostics and studies only. Built from the points the model is fitted on,
+it gives the trend a self-signal (double dipping): the field rises where the
+fitted points are, and the interaction is biased at every distance
+(``studies/identifiability``: latent fits on density channels against fits on
+the depth or on densities of another part). The workshop paper (Schwarzmeier
+& Müller, 2026) and st-analysis nb68 used two such channels; they are no
+longer part of any default.
 
 **Builders that smooth points must be given the fit split only.** Every such
 channel is a function of the points it is built from; built from the whole
@@ -152,8 +159,21 @@ def log_density(
     block: str,
     bandwidth_um: float = 30.0,
     name: str | None = None,
+    warn: bool = True,
 ) -> Covariates:
     """``log1p`` of the Gaussian-smoothed point count of one block at the nodes.
+
+    .. warning::
+       For diagnostics only, not as a trend covariate for statements about the
+       interaction. A density built from the points the model is fitted on
+       gives the trend a self-signal: a single point raises the smoothed
+       density of its own neighbourhood (by ~40 % of the mean at a 30 µm
+       bandwidth and 1,000 points per mm²), the field learns where the fitted
+       points are, and the interaction is biased at every distance. In
+       ``studies/identifiability`` latent fits on such channels found 80-100 %
+       of the null pairs "significant" up to 50 µm; the same fits on the true
+       depth did not. A `UserWarning` says so on every call (``warn=False``
+       turns it off, e.g. in a study that uses the channel on purpose).
 
     The block's points are binned into the raster of the nodes
     (cells of ``quad.spacing_um`` centred on the nodes), the counts are
@@ -184,6 +204,8 @@ def log_density(
     name : str, optional
         Channel name, ``"<block>:logdens"`` by default (e.g.
         ``"mic:logdens"`` for a shorter microbe channel).
+    warn : bool
+        Warn about the self-signal (default); False for a deliberate use.
 
     Returns
     -------
@@ -199,6 +221,17 @@ def log_density(
         raise ValueError(f"unknown block {block!r}; blocks are {list(pattern.blocks)}")
     if not bandwidth_um > 0:
         raise ValueError(f"bandwidth_um must be > 0, got {bandwidth_um!r}")
+    if warn:
+        import warnings
+
+        warnings.warn(
+            "log_density builds a covariate from the points: as a trend covariate of a "
+            "model fitted on the same points it gives the trend a self-signal and biases "
+            "the interaction at every distance (studies/identifiability). Use it for "
+            "diagnostics only; warn=False silences this.",
+            UserWarning,
+            stacklevel=2,
+        )
     xy = pattern.xy[pattern.point_block == pattern.blocks.index(block)]
     node, cell, shape = _raster(quad, xy)
     counts = np.zeros(shape, dtype=np.float64)

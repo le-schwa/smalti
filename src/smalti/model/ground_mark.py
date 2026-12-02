@@ -287,6 +287,17 @@ class GroundMarkIntensity(nn.Module):
         the integrated intensity to the number of points, per block
         (`smalti.model.likelihood.mass_calibration`), added by
         `smalti.model.likelihood.loss_terms`. 0 (default) leaves it out.
+    trend_scale_um : float, optional
+        Fix the spatial scale of the trend: the final ``log lambda_c`` of
+        every type is smoothed with a Gaussian kernel of this standard
+        deviation (µm) on the node raster of ``grid``, per support with an
+        edge correction, and every location reads the smoothed raster
+        bilinearly (`smalti.model.smoothing.TrendSmoother`). The model is
+        evaluated at all nodes of ``grid`` on every call (one draw of a
+        latent field); ``p_c`` follows from the smoothed ``lambda_c``. None
+        (default): no smoothing, every location reads its own inputs.
+    grid : Quadrature, optional
+        The nodes of the smoothing; required with ``trend_scale_um``.
 
     Raises
     ------
@@ -311,6 +322,8 @@ class GroundMarkIntensity(nn.Module):
         *,
         terms: Sequence[Term] | None = None,
         calib_weight: float = 0.0,
+        trend_scale_um: float | None = None,
+        grid: Quadrature | None = None,
     ) -> None:
         super().__init__()
         calib_weight = float(calib_weight)
@@ -349,6 +362,18 @@ class GroundMarkIntensity(nn.Module):
         for term in terms:
             term.bind(shape)
         self.terms = nn.ModuleList(terms)
+        self.trend_scale_um = None if trend_scale_um is None else float(trend_scale_um)
+        self._smoother = None
+        if self.trend_scale_um is not None:
+            if grid is None:
+                raise ValueError("trend_scale_um needs the grid (the quadrature) to smooth on")
+            from smalti.model.smoothing import TrendSmoother
+
+            raw = self._raw_inputs(grid.xy)
+            if (raw["region"] < 0).any():
+                raise ValueError("nodes of the grid lie outside every compartment")
+            self._smoother = TrendSmoother(grid, self.trend_scale_um, allowed[raw["region"]])
+            self._grid_inputs = {k: torch.as_tensor(np.array(v)) for k, v in raw.items()}
 
     @classmethod
     def from_pattern(
@@ -361,6 +386,7 @@ class GroundMarkIntensity(nn.Module):
         terms: Sequence[Term] | None = None,
         min_count: float = 0.5,
         calib_weight: float = 0.0,
+        trend_scale_um: float | None = None,
     ) -> GroundMarkIntensity:
         """Build the model so that it starts at the homogeneous intensity.
 
@@ -384,6 +410,9 @@ class GroundMarkIntensity(nn.Module):
             Floor on ``n_c``, > 0.
         calib_weight : float
             Weight of the mass calibration, as in the constructor.
+        trend_scale_um : float, optional
+            Smoothing scale of the trend, as in the constructor; needs
+            ``quad`` (the grid).
 
         Returns
         -------
@@ -428,6 +457,8 @@ class GroundMarkIntensity(nn.Module):
             base,
             terms=terms,
             calib_weight=calib_weight,
+            trend_scale_um=trend_scale_um,
+            grid=quad,
         )
 
     @property
@@ -441,6 +472,8 @@ class GroundMarkIntensity(nn.Module):
         names = ["region"]
         for term in self.terms:
             names += [k for k in term.inputs if k not in names]
+        if self._smoother is not None:
+            names += ["trend_cell", "trend_w"]
         return tuple(names)
 
     def region_index(self, xy: np.ndarray) -> np.ndarray:
@@ -452,18 +485,8 @@ class GroundMarkIntensity(nn.Module):
         labels = np.clip(labels, -1, len(self._label_to_region) - 2)
         return self._label_to_region[labels + 1]
 
-    def inputs(self, xy: np.ndarray) -> dict[str, np.ndarray]:
-        """Every per-location input the model needs at ``xy``.
-
-        Always ``"region"`` ((n,) int64, -1 outside every compartment), plus
-        what the terms `Term.provide`.
-
-        Raises
-        ------
-        ValueError
-            If a term reads an input no term provides, or a provided input
-            does not have first axis n.
-        """
+    def _raw_inputs(self, xy: np.ndarray) -> dict[str, np.ndarray]:
+        """The region and what the terms provide at ``xy`` (no smoothing inputs)."""
         xy = np.asarray(xy, dtype=np.float64)
         if xy.size == 0:
             xy = xy.reshape(0, 2)
@@ -477,6 +500,28 @@ class GroundMarkIntensity(nn.Module):
                         f"{len(xy)}, got shape {value.shape}"
                     )
                 out[name] = value
+        return out
+
+    def inputs(self, xy: np.ndarray) -> dict[str, np.ndarray]:
+        """Every per-location input the model needs at ``xy``.
+
+        Always ``"region"`` ((n,) int64, -1 outside every compartment), plus
+        what the terms `Term.provide`; with a trend scale also ``"trend_cell"``
+        and ``"trend_w"``, the (n, 4) bilinear cells and weights of every
+        location on the smoothing raster.
+
+        Raises
+        ------
+        ValueError
+            If a term reads an input no term provides, or a provided input
+            does not have first axis n.
+        """
+        xy = np.asarray(xy, dtype=np.float64)
+        if xy.size == 0:
+            xy = xy.reshape(0, 2)
+        out = self._raw_inputs(xy)
+        if self._smoother is not None:
+            out |= self._smoother.locate(xy)
         missing = [k for k in self.input_names if k not in out]
         if missing:
             raise ValueError(f"no term provides the inputs {missing}")
@@ -484,6 +529,30 @@ class GroundMarkIntensity(nn.Module):
 
     def log_lambda_inputs(self, inputs: Mapping[str, Tensor | np.ndarray]) -> Tensor:
         """(n, T) float64 ``log lambda_c`` from per-location inputs.
+
+        Without a trend scale, `_raw_log_lambda` of the inputs. With one, the
+        model is evaluated at all nodes of the grid (one evaluation, one draw
+        of a latent field), smoothed (`TrendSmoother.smooth`) and read at the
+        locations from their ``"trend_cell"`` and ``"trend_w"`` inputs; a type
+        not allowed in a location's region is ``-inf`` there, as without.
+        """
+        if self._smoother is None:
+            return self._raw_log_lambda(inputs)
+        for k in ("region", "trend_cell", "trend_w"):
+            if k not in inputs:
+                raise ValueError(f"inputs must contain {k!r} (built by inputs())")
+        device = self.base.device
+        r = torch.as_tensor(inputs["region"], device=device).to(torch.int64)
+        if r.numel() and (r.min() < 0 or r.max() >= len(self.regions)):
+            raise ValueError(f"region indices must lie in [0, {len(self.regions)})")
+        nodes = self._raw_log_lambda(self._grid_inputs)  # (M, T)
+        smoothed = self._smoother.smooth(nodes)  # (T, H * W)
+        out = self._smoother.read(smoothed, inputs["trend_cell"], inputs["trend_w"])
+        allowed = self.allowed_rt[r]
+        return torch.where(allowed, out, torch.full_like(out, -math.inf))
+
+    def _raw_log_lambda(self, inputs: Mapping[str, Tensor | np.ndarray]) -> Tensor:
+        """(n, T) float64 unsmoothed ``log lambda_c`` from per-location inputs.
 
         Differentiable with respect to the trainable parameters; ``-inf``
         where a type is not allowed, with a zero gradient there.

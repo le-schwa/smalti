@@ -24,7 +24,6 @@ ridge_curve and group_curve).
 from __future__ import annotations
 
 import argparse
-import os
 import warnings
 from concurrent.futures import ProcessPoolExecutor
 
@@ -212,9 +211,10 @@ def best_fixed(fixed: pd.DataFrame) -> pd.DataFrame:
 
 def _profile(seed: int, kind: str, strengths: dict, opts: dict) -> np.ndarray:
     """(2, r) mean |phi_hat - phi| over the signal and the null pairs of one fit."""
-    import torch
 
-    torch.set_num_threads(int(os.environ.get("SMALTI_THREADS", "1")))
+    from smalti import set_threads
+
+    set_threads(default=1)  # SMALTI_THREADS, if set
     sim, _, _ = pattern(seed)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

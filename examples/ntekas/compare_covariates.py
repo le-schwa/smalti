@@ -1,6 +1,6 @@
 """Compare the smalti covariate channels with the reference encoder input.
 
-Reads ``out/covariates_ref_smalti.npz`` (``covariates.py``) and
+Reads ``out/covariates_ref_nb68.npz`` (``covariates.py``, the 11 nb68 channels) and
 ``out/covariates_ref_st_analysis.npz`` (``export_reference_covariates.py``),
 matches the nodes by coordinates and reports per channel the correlation, its
 sign (PCs are defined up to sign) and the max absolute difference. Both sides
@@ -30,7 +30,7 @@ OUT = HERE / "out"
 SECTION = "GSM8516368"
 SPACING = 20.0
 
-ours = np.load(OUT / "covariates_ref_smalti.npz")
+ours = np.load(OUT / "covariates_ref_nb68.npz")
 ref = np.load(OUT / "covariates_ref_st_analysis.npz")
 names = [str(n) for n in ours["names"]]
 assert names == [str(n) for n in ref["names"]], "channel names or order differ"

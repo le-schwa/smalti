@@ -1,8 +1,8 @@
 """Pre-processing of point patterns.
 
-The covariate channels (`Covariates`, `expression_pcs`, `log_density`,
-`signed_distance` from `smalti.pp.covariates`) are imported on first access
-(PEP 562), so ``import smalti`` does not load them.
+The covariate channels (`Covariates`, `expression_pcs`, `signed_distance`
+and, for diagnostics only, `log_density` from `smalti.pp.covariates`) are
+imported on first access (PEP 562), so ``import smalti`` does not load them.
 """
 
 from __future__ import annotations

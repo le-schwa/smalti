@@ -216,7 +216,9 @@ def mark_prediction(
 
 
 def _scores(rank: np.ndarray, y: np.ndarray, pred: np.ndarray, log_p: np.ndarray, top_k) -> dict:
-    recalls = [float((pred[y == c] == c).mean()) for c in np.unique(y)]
+    # recall of a type: the share of its points ranked first (ties count against it,
+    # as in the accuracy)
+    recalls = [float((rank[y == c] == 1).mean()) for c in np.unique(y)]
     out = {
         "n": len(y),
         "accuracy": float((rank == 1).mean()),
@@ -231,17 +233,21 @@ def _scores(rank: np.ndarray, y: np.ndarray, pred: np.ndarray, log_p: np.ndarray
 
 
 def _base_scores(y: np.ndarray, shares: np.ndarray, top_k, cand: np.ndarray | None = None) -> dict:
-    """Scores of predicting ``shares`` (one distribution over the ranked types) everywhere.
+    """Scores of predicting ``shares`` at every point.
 
-    With ``cand`` ((n, K) bool, the types allowed at each point) the shares are
-    restricted to the candidates of each point and renormalised there.
+    ``shares`` is one distribution over the ranked types (K,) for all points,
+    or one per point (n, K). With ``cand`` ((n, K) bool, the types allowed at
+    each point) the shares are restricted to the candidates of each point and
+    renormalised there.
     """
+    if shares.ndim == 2 and cand is None:
+        cand = np.ones(shares.shape, dtype=bool)
     if cand is None:
         p_true = shares[y]
         rank = (shares[None, :] >= p_true[:, None]).sum(axis=1)
         pred = np.full(len(y), int(np.argmax(shares)))
     else:
-        q = shares[None, :] * cand
+        q = (shares if shares.ndim == 2 else shares[None, :]) * cand
         q = q / np.maximum(q.sum(axis=1, keepdims=True), _EPS)
         p_true = q[np.arange(len(y)), y]
         rank = ((q >= p_true[:, None]) & cand).sum(axis=1)
@@ -266,6 +272,19 @@ def _groups(comp: np.ndarray, base: np.ndarray, by: str | None) -> list[tuple[st
         for c in sorted(set(comp[base]) - {None}):
             groups.append((c, base & (comp == c)))
     return groups
+
+
+def _point_shares(
+    labels: np.ndarray, n: int, comp_fit, comp_pts, fallback: np.ndarray
+) -> np.ndarray:
+    """(m, n) shares of ``0..n-1`` among the fit ``labels`` in the compartment of each
+    scored point (``comp_pts``), ``fallback`` where it has none (or without compartments)."""
+    out = np.broadcast_to(fallback, (len(comp_pts), n)).copy()
+    if comp_fit is None:
+        return out
+    for c in set(comp_pts) - {None}:
+        out[comp_pts == c] = _shares(labels, n, comp_fit, c, fallback)
+    return out
 
 
 def _shares(labels: np.ndarray, n: int, comp_fit, comp: str, fallback: np.ndarray) -> np.ndarray:
@@ -310,12 +329,18 @@ def mark_accuracy(
     ever predicted.
 
     The base rate predicts at every point the shares of the types in the fit
-    part: with ``within="block"`` the types of the point's block, with
-    ``within="all"`` the types of every block allowed at the point
-    (renormalised over them). With ``by="compartment"``
-    the shares are those in the compartment, falling back to the shares
-    overall where the compartment has no such fit point. It is the floor a
-    model has to beat with more than the composition.
+    part. With ``within="block"`` they are the shares of the types of the
+    point's block, overall (and in the compartment of the row with
+    ``by="compartment"``). With ``within="all"`` they are the shares, among
+    the fit points in the compartment of the point, of every type allowed
+    there (renormalised over them), in every row including ``"all"``: which
+    blocks are allowed depends on the compartment, so one overall
+    distribution would mix them. Where a compartment has no fit point, the
+    shares overall are used. It is the floor a model has to beat with more
+    than the composition.
+
+    Balanced accuracy and accuracy use the same rule: a type is predicted
+    right when it ranks first, a tie counting against it.
 
     Parameters
     ----------
@@ -378,7 +403,10 @@ def mark_accuracy(
             rows.append(key | {"predictor": "model"} | scores)
             if fit_labels is None:
                 continue
-            shares = _shares(fit_labels, len(cols), fit_comp_b, c, overall)
+            if within == "block":
+                shares = _shares(fit_labels, len(cols), fit_comp_b, c, overall)
+            else:
+                shares = _point_shares(fit_labels, len(cols), fit_comp_b, comp[sel], overall)
             cand = None if within == "block" else r["cand"][sel]
             base = _base_scores(local[y[sel]], shares, top_k, cand)
             rows.append(key | {"predictor": "base rate"} | base)
@@ -412,10 +440,11 @@ def block_accuracy(
     counts as wrong. Balanced accuracy is the mean of the recalls over the
     true blocks; the cross entropy is ``-mean log p(B_i | u_i)``.
 
-    The base rate predicts the shares of the blocks among the fit points at
-    locations with two or more allowed blocks (per compartment with
-    ``by="compartment"``, falling back to all of them where the compartment
-    has none). Its balanced accuracy is ``1 / (number of blocks)``. The
+    The base rate predicts at every point the shares of the blocks among the
+    fit points with two or more allowed blocks in the point's compartment (in
+    every row, ``"all"`` included), renormalised over the blocks allowed at
+    the point, falling back to the shares over all compartments where the
+    compartment has none. Its balanced accuracy is ``1 / (number of blocks)``. The
     block shares, of the model and of the base rate, are those of the data
     as fitted: a block subsampled before the split shifts them (see the
     module docstring).
@@ -495,9 +524,12 @@ def block_accuracy(
                     | _block_scores(rank[sel], yb[sel], log_p[sel], blocks))  # fmt: skip
         if fit_lab is None:
             continue
-        shares = _shares(fit_lab, len(blocks), fit_comp, c, overall)
-        b_rank = ((shares[None, :] >= shares[yb[sel]][:, None]) & r["block_allowed"][sel]).sum(1)
-        b_log_p = np.log(np.maximum(shares[yb[sel]], _EPS))
+        allowed = r["block_allowed"][sel]
+        q = _point_shares(fit_lab, len(blocks), fit_comp, comp[sel], overall) * allowed
+        q = q / np.maximum(q.sum(axis=1, keepdims=True), _EPS)
+        q_true = q[np.arange(int(sel.sum())), yb[sel]]
+        b_rank = ((q >= q_true[:, None]) & allowed).sum(1)
+        b_log_p = np.log(np.maximum(q_true, _EPS))
         rows.append(key | {"predictor": "base rate", "n": int(sel.sum()), "share_ambiguous": share}
                     | _block_scores(b_rank, yb[sel], b_log_p, blocks))  # fmt: skip
     out = pd.DataFrame(rows).set_index(["compartment", "predictor"])

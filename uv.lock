@@ -4940,6 +4940,7 @@ name = "smalti"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "numba" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pandas" },
@@ -4987,6 +4988,7 @@ dev = [
 requires-dist = [
     { name = "anndata", marker = "extra == 'anndata'", specifier = ">=0.12.6" },
     { name = "matplotlib", marker = "extra == 'plot'", specifier = ">=3.11.2" },
+    { name = "numba", specifier = ">=0.68.1" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "pandas", specifier = ">=3.1.0" },
     { name = "scanpy", marker = "extra == 'expression'", specifier = ">=1.11.5" },

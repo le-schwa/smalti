@@ -221,12 +221,53 @@ def test_within_all_ranks_all_allowed_types(homogeneous):
     for block in ("cell", "microbe"):
         m, b = acc.loc[(block, "all", "model")], acc.loc[(block, "all", "base rate")]
         assert m.n == b.n and m.top_5 == 1.0
+    # the base rate of a cell: the shares of all 5 types among the fit points in its
+    # compartment, "a" (the cells live only there; the microbes of "b" do not count)
     fit = homogeneous.split.fit
-    shares = np.bincount(fit.mark, minlength=5) / fit.n
+    in_a = homogeneous.domain.label_at(fit.xy) == 1
+    shares_a = np.bincount(fit.mark[in_a], minlength=5) / in_a.sum()
     y = homogeneous.split.test.mark
     cells = y < 2
-    want = -np.mean(np.log(shares[y[cells]]))
+    want = -np.mean(np.log(shares_a[y[cells]]))
     assert acc.loc[("cell", "all", "base rate")].cross_entropy == pytest.approx(want)
+
+
+def test_within_all_base_rate_uses_the_compartment_of_each_point(homogeneous):
+    """Microbes live in "a" (with the cells) and "b" (alone): two sets of shares."""
+    sm = homogeneous
+    fit, test = sm.split.fit, sm.split.test
+    comp_fit = sm.domain.label_at(fit.xy)
+    comp_test = sm.domain.label_at(test.xy)
+    is_microbe = np.array([b == "microbe" for b, _ in fit.vocab])
+    shares = {k: np.bincount(fit.mark[comp_fit == k], minlength=5) / (comp_fit == k).sum()
+              for k in (1, 2)}  # fmt: skip
+    # the microbe shares differ between the compartments (else the test shows nothing)
+    renorm = {k: v * is_microbe / (v * is_microbe).sum() for k, v in shares.items()}
+    assert not np.allclose(renorm[1], renorm[2], atol=0.02)
+    sel = is_microbe[test.mark]
+    y, k = test.mark[sel], comp_test[sel]
+    # "a": all 5 types allowed; "b": only the microbes, renormalised over them
+    p_true = np.where(k == 1, shares[1][y], np.array([renorm[2][c] for c in y]))
+    acc = mark_accuracy(sm, "test", within="all", by="compartment")
+    want = -np.mean(np.log(p_true))
+    assert acc.loc[("microbe", "all", "base rate")].cross_entropy == pytest.approx(want)
+    # the compartment rows are the same rule restricted to their points
+    for lab, name in ((1, "a"), (2, "b")):
+        got = acc.loc[("microbe", name, "base rate")].cross_entropy
+        assert got == pytest.approx(-np.mean(np.log(p_true[k == lab])))
+
+
+def test_balanced_accuracy_counts_ties_against_the_model():
+    # type 0: one point ranked first, one tied for first; type 1: tied
+    y = np.array([0, 0, 1])
+    rank = np.array([1, 2, 2])
+    pred = np.array([0, 0, 0])  # argmax would call the tied type-0 point right
+    s = _scores(rank, y, pred, np.zeros(3), (1,))
+    assert s["accuracy"] == pytest.approx(1 / 3)
+    assert s["balanced_accuracy"] == pytest.approx((0.5 + 0.0) / 2)
+    # a base rate with equal shares ranks every type second: nothing is right
+    b = _base_scores(np.array([0, 1]), np.array([0.5, 0.5]), (1,))
+    assert b["accuracy"] == 0.0 and b["balanced_accuracy"] == 0.0
 
 
 def test_disjoint_supports():

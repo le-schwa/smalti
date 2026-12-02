@@ -15,8 +15,10 @@ observed positions (a conditional chain).
 The chain
 ---------
 Geyer-Møller birth-death Metropolis-Hastings (Møller & Waagepetersen 2004,
-Algorithm 11.2), birth and death equally likely, starting from the empty
-pattern. A birth proposes a quadrature node with probability proportional to
+Algorithm 11.2), starting from the empty pattern. Every step proposes a birth
+or a death with probability 1/2 each; a death proposed in the empty pattern
+leaves it unchanged (the step still counts), so the acceptance probabilities
+below hold between 0 and 1 points too. A birth proposes a quadrature node with probability proportional to
 ``w * sum_c lambda_c(u_j)`` over the simulated types allowed at the node, a
 location uniform in the node's square and a type with probability proportional
 to ``lambda_c(u_j)``. With ``Z = w * sum_j sum_c support * lambda_c(u_j)`` the
@@ -27,6 +29,14 @@ first-order intensity cancels:
 
 where ``S*`` is the exponent above. With ``S* == 0`` this is the birth-death
 chain of a Poisson process with mean ``Z``.
+
+A sweep is a fixed number ``m`` of steps, ``max(ceil(Z), 1)`` unless
+``proposals_per_sweep`` says otherwise, set once before the chain starts. It
+must not depend on the state: the one-step kernel ``P`` leaves the target
+``pi`` invariant, so ``pi P^m = pi`` for a fixed ``m``, but a sweep of
+``n(x)`` steps is the kernel ``Q(x, .) = P^{n(x)}(x, .)`` with ``pi Q != pi``
+(the state is read at times that depend on it). With sweeps of ``max(n, 1)``
+steps, as before, a Poisson chain ended at 0.978 Z on average instead of Z.
 
 ``S*`` at a proposed or existing point is computed as follows. The pairs with
 the current simulated points are summed exactly, at their true distances, with
@@ -57,6 +67,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -82,11 +93,13 @@ def birth_death(
     resample: Sequence[str] | None = None,
     hard_core: HardCore | None = None,
     saturate_frozen_separately: bool = False,
-    n_sweeps: int = 60,
-    burn_in: int = 30,
+    n_sweeps: int = 600,
+    burn_in: int = 400,
     record_every: int = 1,
     stop_if_n_exceeds: int | None = None,
     rng: np.random.Generator,
+    engine: Literal["numba", "python"] = "numba",
+    proposals_per_sweep: int | None = None,
 ) -> tuple[PointPattern, pd.DataFrame]:
     """Draw a point pattern from the fitted Gibbs process by birth-death MH.
 
@@ -117,10 +130,15 @@ def birth_death(
         fitted model does. True: ``sat(S_live) + sat(S_frozen)``, each part
         on its own. See the module docstring.
     n_sweeps : int
-        Number of sweeps, > 0; a sweep is ``max(n, 1)`` proposals.
+        Number of sweeps, > 0; a sweep is ``proposals_per_sweep`` steps.
+        Default 600.
     burn_in : int
         Sweeps before this index are burn-in; at least one recorded sweep must
         come at or after it. Only checked here, the trace has all sweeps.
+        Default 400: from the empty pattern, the Region fit of the Ntekas
+        section (~27,000 points) needs ~400 sweeps of ``ceil(Z)`` steps until
+        its cells reach their plateau (-16 % after 60, -1.8 % after 300); a
+        synthetic pattern of 4,000 points needed ~30. Read the trace.
     record_every : int
         Record every ``record_every``-th sweep (and always the last one).
     stop_if_n_exceeds : int, optional
@@ -128,6 +146,23 @@ def birth_death(
         guard against a non-integrable density, not a cap on the pattern.
     rng : np.random.Generator
         Source of randomness.
+    engine : {"numba", "python"}
+        ``"numba"`` (default): each sweep runs in one compiled call
+        (`smalti.model._simulate_numba`), about 15 times faster; ``"python"``:
+        the reference implementation in numpy. Same model, proposal and
+        acceptance probabilities; the numba engine reads the bumps of the
+        basis from a cubic Hermite table (error below 1e-11 per bump). Both
+        draw from ``rng`` in the same order, so the same seed gives the same
+        chain in both, up to the rounding of the coordinates, until a rounding
+        difference flips an acceptance decision. The first numba call in a
+        fresh environment compiles the loop (~3 s; cached on disk afterwards).
+    proposals_per_sweep : int, optional
+        Steps (birth or death proposals) per sweep, fixed for the whole chain;
+        default ``max(ceil(Z), 1)``, with ``Z`` the integrated proposal
+        intensity of the simulated blocks (``trace.attrs["Z"]``). It must not
+        depend on the current number of points: a fixed number of steps of a
+        kernel that leaves the target invariant leaves it invariant too, a
+        number that depends on the state does not (see the module docstring).
 
     Returns
     -------
@@ -139,7 +174,10 @@ def birth_death(
         simulated block, ``birth_rate`` and ``death_rate`` (accepted /
         proposed), ``n_violations`` (same-block pairs closer than ``r0``;
         must be 0) and ``diverged`` (bool, the same in every row).
-        ``trace.attrs["Z"]`` is the integrated proposal intensity.
+        ``trace.attrs["Z"]`` is the integrated proposal intensity and
+        ``trace.attrs["proposals_per_sweep"]`` the steps per sweep. A step
+        that leaves the empty pattern unchanged counts as neither a birth nor
+        a death in the rates.
 
     Raises
     ------
@@ -165,7 +203,10 @@ def birth_death(
         model = model.interaction
     if intensity is None:
         raise TypeError("birth_death needs an intensity unless model is a GibbsModel")
-    chain = _Chain(
+    if engine not in ("numba", "python"):
+        raise ValueError(f"engine must be 'numba' or 'python', got {engine!r}")
+    cls = _NumbaChain if engine == "numba" else _Chain
+    chain = cls(
         model,
         intensity,
         quad,
@@ -174,6 +215,12 @@ def birth_death(
         hard_core=hard_core,
         saturate_frozen_separately=saturate_frozen_separately,
     )
+    if proposals_per_sweep is not None:
+        if int(proposals_per_sweep) != proposals_per_sweep or proposals_per_sweep < 1:
+            raise ValueError(
+                f"proposals_per_sweep must be an integer >= 1, got {proposals_per_sweep!r}"
+            )
+        chain.proposals_per_sweep = int(proposals_per_sweep)
     n_sweeps, burn_in, record_every = int(n_sweeps), int(burn_in), int(record_every)
     if n_sweeps < 1:
         raise ValueError(f"n_sweeps must be > 0, got {n_sweeps}")
@@ -268,6 +315,8 @@ class _Chain:
         if not (self.Z > 0 and math.isfinite(self.Z)):
             raise ValueError(f"the integrated intensity Z must be finite and > 0, got {self.Z}")
         self.log_Z = math.log(self.Z)
+        #: steps per sweep, fixed for the chain (see the module docstring)
+        self.proposals_per_sweep = max(math.ceil(self.Z), 1)
         self.node_cdf = np.cumsum(node_mass / self.Z)
         self.node_cdf[-1] = 1.0
         tot = lam.sum(axis=1, keepdims=True)
@@ -438,8 +487,11 @@ class _Chain:
         n_types = self.mark_cdf.shape[1]
         for sweep in range(n_sweeps):
             births = births_acc = deaths = deaths_acc = 0
-            for _ in range(max(self.n, 1)):
-                if rng.random() < 0.5 or self.n == 0:
+            for _ in range(self.proposals_per_sweep):
+                u = rng.random()
+                if u >= 0.5 and self.n == 0:
+                    continue  # a death in the empty pattern: the state stays
+                if u < 0.5:
                     births += 1
                     node = int(np.searchsorted(self.node_cdf, rng.random()))
                     x = self.node_xy[node, 0] + rng.uniform(-self.half, self.half)
@@ -474,6 +526,7 @@ class _Chain:
         trace = pd.DataFrame(rows)
         trace["diverged"] = diverged
         trace.attrs["Z"] = self.Z
+        trace.attrs["proposals_per_sweep"] = self.proposals_per_sweep
         return self.pattern(), trace
 
     def violations(self) -> int:
@@ -498,3 +551,189 @@ def _saturate_scalar(s: float, bound: float, mode: int) -> float:
     if mode == _SAT_SOFT:
         return bound * s / (bound + s)
     return min(s, bound)
+
+
+class _NumbaChain(_Chain):
+    """`_Chain` with the inner loop compiled (`smalti.model._simulate_numba`).
+
+    The set-up (model, proposal tables, frozen field, hard core) is that of
+    `_Chain`; the point store and the spatial hash are replaced by arrays the
+    compiled functions work on: a doubly linked list per hash cell (``head``,
+    ``nxt``, ``prv``) instead of fixed-width buckets, and ``state = [n,
+    n_free]``. The hash cells have side ``r_max / CELL_SPLIT`` and a point
+    looks at the cells within ``CELL_SPLIT`` cells of its own (3 x 3 for 1, 5 x
+    5 for 2); both cover every point within ``r_max``.
+
+    The bumps ``exp(-0.5 ((r - centre) / width)^2)`` are read from a cubic
+    Hermite table of their values and derivatives (`_simulate_numba.basis_table`)
+    instead of calling ``exp`` 8 times per neighbour: ``exp`` took 60-70 % of
+    the compiled ``S*``, the table cuts the time per sweep by ~40 %. Its error
+    is below 1e-11 per bump, far below the floating-point noise of the sums
+    that matters for an acceptance probability; ``table_points=None`` computes
+    the bumps exactly.
+    """
+
+    #: hash cells per r_max: 2 (side r_max / 2, 5 x 5 search) was 5-12 % faster than
+    #: 1 (side r_max, 3 x 3) on the Ntekas fit and an identifiability pattern
+    CELL_SPLIT = 2
+    #: step of the bump table relative to the narrowest bump: the cubic Hermite error
+    #: is then below (0.005)^4 * 3 / 384 = 5e-12 per bump (Ntekas: |S* - exact| < 1e-9)
+    TABLE_STEP = 0.005
+
+    def __init__(self, *args, cell_split: int | None = None, table_points: int | None = 0,
+                 **kwargs) -> None:  # fmt: skip
+        """``table_points``: 0 (default) sizes the bump table from `TABLE_STEP`,
+        None computes every bump with ``exp`` (exact), n > 1 uses n points."""
+        super().__init__(*args, **kwargs)
+        from smalti.model import _simulate_numba as nb
+
+        if table_points == 0:
+            step = self.TABLE_STEP * float(np.min(self.widths))
+            table_points = min(math.ceil(self.r_max / step) + 1, 1_000_000)
+        self.use_table = table_points is not None
+        if self.use_table:
+            self.table_v, self.table_d, self.dr = nb.basis_table(
+                self.centres, self.widths, self.r_max, int(table_points)
+            )
+        else:  # unused placeholders of the right type
+            self.table_v = self.table_d = np.zeros((2, len(self.centres)))
+            self.dr = 1.0
+
+        self.reach = int(self.CELL_SPLIT if cell_split is None else cell_split)
+        if self.reach < 1:
+            raise ValueError(f"cell_split must be >= 1, got {cell_split!r}")
+        self.side = self.r_max / self.reach
+        lo = self.node_xy.min(axis=0) - self.half
+        hi = self.node_xy.max(axis=0) + self.half
+        self.grid_lo = np.asarray(lo, dtype=np.float64)
+        self.nx = max(math.ceil((hi[0] - lo[0]) / self.side), 1)
+        self.ny = max(math.ceil((hi[1] - lo[1]) / self.side), 1)
+        self.head = np.full(self.nx * self.ny, -1, dtype=np.int64)
+        cap = self.xs.shape[0]
+        self.nxt = np.full(cap, -1, dtype=np.int64)
+        self.prv = np.full(cap, -1, dtype=np.int64)
+        self.state = np.array([0, cap], dtype=np.int64)  # n, n_free
+        self.r0_type = np.ascontiguousarray(self.r0_type, dtype=np.float64)
+        self.frozen = np.ascontiguousarray(self.frozen, dtype=np.float64)
+        del self.bucket_items, self.bucket_count, self.bucket_pos
+
+    # -- capacity ---------------------------------------------------------------- #
+
+    def _ensure_capacity(self, extra: int) -> None:
+        """Room for ``extra`` more points (a sweep adds at most ``proposals_per_sweep``)."""
+        cap = self.xs.shape[0]
+        need = int(self.state[0]) + extra
+        if need <= cap:
+            return
+        new = max(2 * cap, need)
+
+        def grow(a: np.ndarray, fill: int = 0) -> np.ndarray:
+            out = np.full((new, *a.shape[1:]), fill, dtype=a.dtype)
+            out[:cap] = a
+            return out
+
+        self.xs, self.cs, self.nodes = grow(self.xs), grow(self.cs), grow(self.nodes)
+        self.cell_of, self.live, self.live_pos = (
+            grow(self.cell_of),
+            grow(self.live),
+            grow(self.live_pos),
+        )
+        self.nxt, self.prv = grow(self.nxt, -1), grow(self.prv, -1)
+        n_free = int(self.state[1])
+        free = np.zeros(new, dtype=np.int64)
+        # new slots below the old free ones, so the old stack order is kept on top
+        free[: new - cap] = np.arange(new - 1, cap - 1, -1)
+        free[new - cap : new - cap + n_free] = self.free[:n_free]
+        self.free = free
+        self.state[1] = n_free + new - cap
+
+    # -- the moves, one at a time (tests and diagnostics) ----------------------- #
+
+    @property
+    def n(self) -> int:  # the Python engine's attribute, read from the state
+        return int(self.state[0]) if hasattr(self, "state") else self._n
+
+    @n.setter
+    def n(self, value: int) -> None:  # only _Chain.__init__ sets it (to 0)
+        self._n = int(value)
+
+    def add(self, x: float, y: float, c: int, node: int) -> int:
+        from smalti.model import _simulate_numba as nb
+
+        self._ensure_capacity(1)
+        return int(nb.add_point(float(x), float(y), int(c), int(node), self.xs, self.cs,
+                                self.nodes, self.cell_of, self.head, self.nxt, self.prv,
+                                self.live, self.live_pos, self.free, self.state, self.n_block,
+                                self.type_block, self.grid_lo, self.side, self.nx, self.ny))  # fmt: skip
+
+    def remove(self, i: int) -> None:
+        from smalti.model import _simulate_numba as nb
+
+        nb.remove_point(int(i), self.cs, self.cell_of, self.head, self.nxt, self.prv, self.live,
+                        self.live_pos, self.free, self.state, self.n_block, self.type_block)  # fmt: skip
+
+    def s_at(self, x: float, y: float, c: int, node: int, exclude: int = -1) -> float:
+        from smalti.model import _simulate_numba as nb
+
+        return float(nb.s_star(float(x), float(y), int(c), int(node), int(exclude), self.xs,
+                               self.cs, self.head, self.nxt, self.grid_lo, self.side, self.nx,
+                               self.ny, self.reach, self.theta_ct, self.centres, self.widths,
+                               self.table_v, self.table_d, self.dr, self.use_table, self.r_max,
+                               self.type_block, self.r0_type, self.penalty, self.frozen,
+                               self.sat_bound, self.sat_mode, self.separately))  # fmt: skip
+
+    def near(self, x: float, y: float) -> np.ndarray:
+        """Slots of the current points in the hash cells searched around (x, y)."""
+        gx = min(max(int((x - self.grid_lo[0]) // self.side), 0), self.nx - 1)
+        gy = min(max(int((y - self.grid_lo[1]) // self.side), 0), self.ny - 1)
+        out = []
+        for ix in range(max(gx - self.reach, 0), min(gx + self.reach + 1, self.nx)):
+            for iy in range(max(gy - self.reach, 0), min(gy + self.reach + 1, self.ny)):
+                j = int(self.head[ix * self.ny + iy])
+                while j >= 0:
+                    out.append(j)
+                    j = int(self.nxt[j])
+        return np.array(out, dtype=np.int64)
+
+    # -- the chain -------------------------------------------------------------- #
+
+    def run(
+        self,
+        n_sweeps: int,
+        record_every: int,
+        stop_if_n_exceeds: int | None,
+        rng: np.random.Generator,
+    ) -> tuple[PointPattern, pd.DataFrame]:
+        from smalti.model import _simulate_numba as nb
+
+        rows = []
+        diverged = False
+        for sweep in range(n_sweeps):
+            self._ensure_capacity(self.proposals_per_sweep)
+            births, births_acc, deaths, deaths_acc = nb.sweep(
+                rng, self.proposals_per_sweep, self.node_cdf, self.mark_cdf, self.node_xy, self.half, self.log_Z,
+                self.xs, self.cs, self.nodes, self.cell_of, self.head, self.nxt, self.prv,
+                self.live, self.live_pos, self.free, self.state, self.n_block, self.type_block,
+                self.grid_lo, self.side, self.nx, self.ny, self.reach, self.theta_ct,
+                self.centres, self.widths, self.table_v, self.table_d, self.dr, self.use_table,
+                self.r_max, self.r0_type, self.penalty, self.frozen, self.sat_bound,
+                self.sat_mode, self.separately,
+            )  # fmt: skip
+            n = int(self.state[0])
+            hit = stop_if_n_exceeds is not None and n > int(stop_if_n_exceeds)
+            if sweep % record_every == 0 or sweep == n_sweeps - 1 or hit:
+                row = {"sweep": sweep, "n": n}
+                for b in self.sim_blocks:
+                    row[f"n_{b}"] = int(self.n_block[self.blocks.index(b)])
+                row["birth_rate"] = births_acc / max(births, 1)
+                row["death_rate"] = deaths_acc / max(deaths, 1)
+                row["n_violations"] = self.violations()
+                rows.append(row)
+            if hit:
+                diverged = True
+                break
+        trace = pd.DataFrame(rows)
+        trace["diverged"] = diverged
+        trace.attrs["Z"] = self.Z
+        trace.attrs["proposals_per_sweep"] = self.proposals_per_sweep
+        return self.pattern(), trace

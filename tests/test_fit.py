@@ -169,3 +169,45 @@ def test_errors(setup):
             fit(model, loss, **kwargs)
     with pytest.raises(ValueError, match="no trainable parameters"):
         fit(torch.nn.Identity(), loss)
+
+
+# ----------------------------------------------------------------------
+# weight decay on the latent field only
+
+
+def test_parameter_groups_split_latent_from_the_rest():
+    from test_smalti import smalti
+
+    from smalti.model.training import parameter_groups
+
+    sm = smalti(intensity="latent")
+    latent, rest = parameter_groups(sm.model)
+    term = sm.model.intensity.terms[0]
+    all_params = [p for p in sm.model.parameters() if p.requires_grad]
+    ids = [id(p) for p in latent + rest]
+    assert len(ids) == len(set(ids)) == len(all_params)  # none twice, none forgotten
+    assert {id(p) for p in latent} == {id(p) for p in term.parameters()}
+    inter = {id(p) for p in sm.model.interaction.parameters()}
+    assert inter <= {id(p) for p in rest} and not inter & {id(p) for p in latent}
+    assert latent and rest
+    # a Region model has no latent parameters
+    assert parameter_groups(smalti().model)[0] == []
+
+
+def test_weight_decay_latent():
+    from test_smalti import EPOCHS, smalti
+
+    a, b = smalti(intensity="latent"), smalti(intensity="latent")
+    a.fit(EPOCHS, early_stopping=False)
+    b.fit(EPOCHS, early_stopping=False, weight_decay_latent=0.0)
+    for (k, va), vb in zip(a.model.state_dict().items(), b.model.state_dict().values()):
+        assert torch.equal(va, vb), k  # 0 is the old behaviour, bit for bit
+    c = smalti(intensity="latent")
+    c.fit(EPOCHS, early_stopping=False, weight_decay_latent=0.5)
+    sa, sc = a.model.state_dict(), c.model.state_dict()
+    changed = {k for k in sa if not torch.equal(sa[k], sc[k])}
+    assert any(k.startswith("intensity.terms.0.") for k in changed)
+    with pytest.raises(ValueError, match="Latent term"):
+        smalti().fit(EPOCHS, weight_decay_latent=1e-3)
+    with pytest.raises(ValueError, match="weight_decay_latent"):
+        c.fit(EPOCHS, weight_decay_latent=-1.0)

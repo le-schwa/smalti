@@ -3,7 +3,8 @@
 Same data, reference split (``part_ref``), support, quadrature, hard core,
 saturation, basis, lr, epochs and seeds; three fits: Region (linear), Region
 (embedding) and Latent-rec (embedding, with the private microbe columns of the
-reference and the covariates of ``out/covariates_ref_smalti.npz``). The PNLL is
+reference and the 11 nb68 covariates of ``out/covariates_ref_nb68.npz``, density
+channels included, as the saved fits). The PNLL is
 compared with the models ``fit_latent.py`` saved (``out/model_region.pt``,
 ``out/model_region_emb.pt``, ``out/model_latent_rec_emb.pt``), evaluated here on
 the same designs:
@@ -18,12 +19,13 @@ import time
 import warnings
 from pathlib import Path
 
+import latent_covariates
 import numpy as np
 import pandas as pd
 import torch
 
-from smalti import Domain, PointPattern, Smalti
-from smalti.pp import Covariates, Split
+from smalti import LATENT_NB68, Domain, PointPattern, Smalti
+from smalti.pp import Split
 
 SECTION = "GSM8516368"
 HERE = Path(__file__).resolve().parent
@@ -49,8 +51,9 @@ split = Split(pp, df.part_ref.map({s: k for k, s in enumerate(FRACS)}).to_numpy(
 
 
 def covariates(quad, split):
-    with np.load(OUT / "covariates_ref_smalti.npz") as z:
-        return Covariates(z["values"], tuple(str(n) for n in z["names"]), quad)
+    # the 11 nb68 channels, density included: the saved reference fits were fitted
+    # on them (reproduction only; the default is without, see latent_covariates.py)
+    return latent_covariates.covariates(quad, split, with_density=True)
 
 
 # -- the analysis ------------------------------------------------------------------- #
@@ -66,7 +69,7 @@ setups = {
         {
             "intensity": "latent",
             "covariates": covariates,
-            "latent_kw": {"private_dims": {"microbe": 16}, "private_hidden": (32,)},
+            "latent_kw": LATENT_NB68 | {"private_dims": {"microbe": 16}, "private_hidden": (32,)},
         },
         "model_latent_rec_emb.pt",
     ),

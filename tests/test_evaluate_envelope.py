@@ -6,6 +6,7 @@ import warnings
 from functools import partial
 
 import numpy as np
+import pandas as pd
 import pytest
 from test_smalti import smalti
 
@@ -106,6 +107,25 @@ def test_clustered_pattern_is_significant():
     ]  # fmt: skip
 
 
+def test_warns_when_a_single_pair_cannot_be_significant():
+    rng = np.random.default_rng(24)
+    obs, sims = _poisson(rng), [_poisson(rng) for _ in range(9)]
+
+    def two(p):  # the same curve under two pair names: two pairs
+        one = STAT(p)
+        return pd.concat([one, one.assign(type_b="A2")], ignore_index=True)
+
+    # 1 pair: 1/10 > 0.05 -> 19 simulations needed
+    with pytest.warns(UserWarning, match="at least 19 simulations"):
+        envelope(STAT, obs, sims)
+    # 19 simulations for one pair are enough; for two pairs 39 are needed
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        envelope(STAT, obs, [_poisson(rng) for _ in range(19)])
+    with pytest.warns(UserWarning, match="at least 39 simulations"):
+        envelope(two, obs, [_poisson(rng) for _ in range(19)])
+
+
 def test_r_range_limits_the_test():
     rng = np.random.default_rng(23)
     obs, sims = _poisson(rng), [_poisson(rng) for _ in range(9)]
@@ -161,3 +181,26 @@ def test_smalti_envelope(fitted):
     assert len(curves) == 2 * 21
     with pytest.raises(ValueError, match="statistic"):
         fitted.envelope("H", pairs)
+
+
+def test_smalti_envelope_options(fitted):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    pairs = [("block:cell", "block:cell")]
+    r = np.arange(1, 10.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sims = simulate_many(fitted, 4, n_sweeps=6, burn_in=3)
+        c_g, t_g = fitted.envelope("g", pairs, simulated=sims, r=r)
+        c_pcf, t_pcf = fitted.envelope("pcf", pairs, simulated=sims, r=r)
+    assert c_g.equals(c_pcf) and t_g.equals(t_pcf)  # the same function
+    with pytest.warns(UserWarning, match="part='test'.*biased"):
+        fitted.envelope("pcf", pairs, simulated=sims, r=r, part="test")
+    fig = fitted.pl.envelope(c_g, t_g)
+    assert fig.axes
+    import inspect
+
+    from smalti import Smalti
+
+    assert inspect.signature(Smalti.envelope).parameters["n_sim"].default == 199

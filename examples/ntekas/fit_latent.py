@@ -16,7 +16,11 @@ For comparison the joint Region fit of ``fit_region_intensity.py`` is refitted
 here with the same settings (to time it and read its best epoch). Writes
 ``out/fit_latent_trace.png``, ``out/fit_latent_intensity.png``,
 ``out/fit_latent_z.png`` and ``out/model_latent.pt``. Needs
-``out/covariates_ref_smalti.npz`` from ``covariates.py``:
+``out/covariates_ref_nb68.npz`` from ``covariates.py``: this script reproduces
+st-analysis nb68 and keeps its 11 channels, the two log densities of the fit
+points included. They give the trend a self-signal (``studies/identifiability``)
+and are no longer a default anywhere else; ``--drop-density`` below is the fit
+without them:
 
     uv run python examples/ntekas/fit_latent.py
 
@@ -190,9 +194,9 @@ fit_pp = parts["fit"]
 quad = quadrature(domain, fit_pp, SUPPORT, spacing_um=20.0)
 basis = RadialBasis.quadratic(120.0, 8)
 
-with np.load(OUT / "covariates_ref_smalti.npz") as z:
+with np.load(OUT / "covariates_ref_nb68.npz") as z:  # the nb68 channels (reproduction)
     if not np.array_equal(z["xy"], quad.xy):
-        raise SystemExit("covariates_ref_smalti.npz is not on this quadrature; rerun covariates.py")
+        raise SystemExit("covariates_ref_nb68.npz is not on this quadrature; rerun covariates.py")
     cov = Covariates(z["values"], tuple(str(n) for n in z["names"]), quad)
 print(f"covariates: {len(quad.xy):,} nodes x {cov.n_channels} channels {list(cov.names)}")
 variants = {"Latent": (cov, {}, 0.0, "linear")}

@@ -18,7 +18,6 @@ patterns), from r0 on:
 from __future__ import annotations
 
 import argparse
-import os
 import warnings
 from concurrent.futures import ProcessPoolExecutor
 
@@ -46,9 +45,10 @@ CACHE = OUT / "curves_all.npz"
 
 def _curves(seed: int, kind: str, variant: str) -> np.ndarray:
     """(r, T, T) phi_hat of one fit."""
-    import torch
 
-    torch.set_num_threads(int(os.environ.get("SMALTI_THREADS", "1")))
+    from smalti import set_threads
+
+    set_threads(default=1)  # SMALTI_THREADS, if set
     _, strengths, opts = VARIANTS[variant]
     sim, _, _ = pattern(seed)
     with warnings.catch_warnings():

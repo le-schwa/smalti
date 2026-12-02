@@ -38,12 +38,36 @@ from smalti.pp.check import check_alignment
 from smalti.pp.covariates import Covariates
 from smalti.pp.split import Split, thin
 
-#: Latent defaults, as Latent-rec in ``fit_latent.py`` without the dataset-specific
-#: ``private_dims``
-LATENT_DEFAULTS = {"mark_siren_w0": 5.0, "mark_ce_weight": 20.0, "class_balanced": True}
+#: Latent defaults: a mark cross-entropy of weight 5 without class balancing.
+#: Chosen in ``studies/latent/`` (variant A5, Ntekas reference split, 3 seeds): the
+#: validation PNLL of the previous default (weight 20, class-balanced) drops from
+#: 10.491 to 10.388, the fitted type shares match the observed ones (the
+#: class-balancing pulled them towards uniform), and the envelopes keep the
+#: Mesothelial x TA structure that a field without cross-entropy loses.
+LATENT_DEFAULTS = {"mark_siren_w0": 5.0, "mark_ce_weight": 5.0, "class_balanced": False}
+#: The previous latent defaults (weight 20, class-balanced cross-entropy), those of
+#: Latent-rec in st-analysis notebook 68, ``examples/ntekas/fit_latent.py`` and the
+#: workshop paper (Schwarzmeier & Müller, 2026). Pass them as ``latent_kw`` to
+#: reproduce those fits: ``Smalti(..., latent_kw=LATENT_NB68 | {...})``.
+LATENT_NB68 = {"mark_siren_w0": 5.0, "mark_ce_weight": 20.0, "class_balanced": True}
 #: PNLL weight of a latent fit: 0 for 150 epochs, then ramped in over 150
 LATENT_RAMP = Ramp(warmup=150, ramp=150, weight=1.0)
 DEFAULT_FRACS = {"fit": 0.5, "val": 0.2, "test": 0.3}
+#: Offset of the seed of a built `EmbeddingInteraction` from ``Smalti.seed``
+INTERACTION_SEED_OFFSET = 2
+
+
+def interaction_seed(seed: int) -> int:
+    """Seed of the `EmbeddingInteraction` a `Smalti` with ``seed`` builds: ``seed + 2``.
+
+    Deterministic, and never the seed of the latent field (``seed`` itself), so
+    the two networks do not start from the same random stream. Seed 0 gives 2,
+    the default of `EmbeddingInteraction`, so fits with the default seed are
+    those from before the seed was passed on.
+    """
+    return int(seed) + INTERACTION_SEED_OFFSET
+
+
 _FORMAT = "smalti.Smalti/1"
 
 
@@ -93,8 +117,10 @@ class Smalti:
     spacing_um : float
         Node spacing of the quadrature.
     latent_kw : mapping, optional
-        Keyword arguments of `Latent`, over the defaults ``mark_siren_w0=5``,
-        ``mark_ce_weight=20``, ``class_balanced=True``. ``private_dims`` is
+        Keyword arguments of `Latent`, over the defaults `LATENT_DEFAULTS`
+        (``mark_siren_w0=5``, ``mark_ce_weight=5``, ``class_balanced=False``);
+        `LATENT_NB68` are the previous ones (weight 20, class-balanced), for
+        reproducing st-analysis nb68 and the workshop paper. ``private_dims`` is
         not a default, it is specific to a dataset (on the Ntekas data
         ``{"microbe": 16}`` with ``private_hidden=(32,)``).
     calib_weight : float, optional
@@ -113,10 +139,21 @@ class Smalti:
         without a hard core keep all bumps. False (default): no mask. Needs
         ``hard_core``; for an interaction object set ``coef_mask`` on it
         instead.
+    trend_scale_um : float, optional
+        Fix the spatial scale of the trend (Region or latent): its final
+        ``log lambda_c`` is smoothed with a Gaussian kernel of this standard
+        deviation (µm) on the quadrature grid, per support with an edge
+        correction, and every point reads the smoothed grid bilinearly (see
+        `GroundMarkIntensity`). Fitting, PNLL, fields, type prediction and
+        simulation all use the smoothed trend. None (default): no smoothing.
     seed : int
         Seed of the split (if drawn), of the model's initial weights (built
         inside ``torch.random.fork_rng`` after ``torch.manual_seed(seed)``) and
-        of the fit (``torch.manual_seed(seed)`` before it).
+        of the fit (``torch.manual_seed(seed)`` before it). A built
+        `EmbeddingInteraction` gets ``seed + 2`` (`interaction_seed`; 2 for the
+        default seed 0, the class default), the latent field ``seed``; an
+        interaction object keeps its own seed. A `LinearInteraction` starts at
+        zero, so a Region fit with it does not depend on the seed.
 
     Attributes
     ----------
@@ -172,6 +209,7 @@ class Smalti:
         group_curve: float = 0.0,
         mask_hard_core: bool | Literal["centre", "half_width"] = False,
         seed: int = 0,
+        trend_scale_um: float | None = None,
     ) -> None:
         if intensity not in ("region", "latent"):
             raise ValueError(f"intensity must be 'region' or 'latent', got {intensity!r}")
@@ -220,6 +258,7 @@ class Smalti:
                 "set coef_mask on the interaction object instead"
             )
         self.mask_hard_core = mask_hard_core
+        self.trend_scale_um = None if trend_scale_um is None else float(trend_scale_um)
 
         self.pattern = pattern
         self.domain = domain
@@ -298,6 +337,7 @@ class Smalti:
                     quad=self.quad,
                     terms=terms,
                     calib_weight=self.calib_weight,
+                    trend_scale_um=trend_scale_um,
                 ),
             )
         self._base: BasisInteraction = inter
@@ -315,12 +355,14 @@ class Smalti:
             mask = hard_core_mask(
                 self.split.fit.vocab, self.basis, self.hard_core, rule=self.mask_hard_core
             )
+        extra = {"seed": interaction_seed(self.seed)} if cls is EmbeddingInteraction else {}
         return cls(
             self.split.fit.vocab,
             self.basis,
             saturation=self.saturation,
             coef_mask=mask,
             **self._penalty_kw,
+            **extra,
         )
 
     def design(self, part: str) -> GibbsDesign:
@@ -352,6 +394,7 @@ class Smalti:
         lr: float = 0.01,
         *,
         early_stopping: bool = True,
+        weight_decay_latent: float = 0.0,
         log_every: int = 0,
         **fit_kw,
     ) -> pd.DataFrame:
@@ -376,6 +419,10 @@ class Smalti:
             ``"val"`` PNLL. False: keep those of the last epoch
             (``restore_best=False``); the trace then marks the last epoch as
             selected.
+        weight_decay_latent : float
+            Adam's L2 penalty on the parameters of the latent field only (see
+            `fit`); 0 (default) leaves them as all others. Needs
+            ``intensity="latent"`` when > 0.
         log_every : int
             Print a line every ``log_every`` epochs; 0 prints nothing.
 
@@ -387,6 +434,8 @@ class Smalti:
         model = self.model
         d_fit, d_val = self.design("fit"), self.design("val")
         kw: dict = {"lr": lr, "epochs": epochs, "log_every": log_every}
+        if weight_decay_latent:
+            kw["weight_decay_latent"] = weight_decay_latent
         if not early_stopping:
             kw["restore_best"] = False
         if self.intensity_kind == "latent":
@@ -493,9 +542,9 @@ class Smalti:
 
     def envelope(
         self,
-        statistic: Literal["G", "K", "L", "pcf"] = "pcf",
+        statistic: Literal["G", "K", "L", "g", "pcf"] = "pcf",
         pairs: Sequence | None = None,
-        n_sim: int = 39,
+        n_sim: int = 199,
         r: np.ndarray | Sequence[float] | None = None,
         *,
         correction: str | None = None,
@@ -516,13 +565,16 @@ class Smalti:
 
         Parameters
         ----------
-        statistic : {"G", "K", "L", "pcf"}
-            `nearest_neighbour_G`, `k_function`, `l_function` or
-            `pair_correlation`.
+        statistic : {"G", "K", "L", "g", "pcf"}
+            `nearest_neighbour_G`, `k_function`, `l_function`, or
+            `pair_correlation` for both ``"g"`` and ``"pcf"``.
         pairs : sequence of (type, type)
             Types as ``(block, mark)``, a unique mark or ``"block:<name>"``.
         n_sim : int
-            Number of simulations (ignored with ``simulated``).
+            Number of simulations (ignored with ``simulated``); 199 by default,
+            so that the smallest p of the rank test, ``1 / (n_sim + 1) =
+            0.005``, leaves room for a correction over up to 10 pairs at
+            ``alpha = 0.05`` (`smalti.evaluate.envelope` warns when it does not).
         r : array, optional
             Distances; by default `smalti.evaluate.stats.default_r` per pair.
         correction : str, optional
@@ -531,7 +583,9 @@ class Smalti:
             Kernel half-width of ``"pcf"``.
         part : str
             The observed pattern: ``"fit"`` (default) is at the intensity the
-            model simulates; another part is thinned with another fraction.
+            model simulates. Another part is thinned with another fraction, so
+            the simulations have another density than the observed pattern and
+            the comparison is biased; a warning says so.
         alpha, r_range
             See `smalti.evaluate.envelope`.
         seed, n_jobs, **birth_death_kw
@@ -546,8 +600,8 @@ class Smalti:
 
         Examples
         --------
-        >>> curves, tests = sm.envelope("pcf", [("block:cell", "block:cell")], n_sim=39)
-        >>> smalti.pl.envelope(curves, tests)
+        >>> curves, tests = sm.envelope("pcf", [("block:cell", "block:cell")])
+        >>> sm.pl.envelope(curves, tests)
         """
         from functools import partial
 
@@ -557,12 +611,23 @@ class Smalti:
             "G": stats.nearest_neighbour_G,
             "K": stats.k_function,
             "L": stats.l_function,
+            "g": stats.pair_correlation,
             "pcf": stats.pair_correlation,
         }
         if statistic not in funcs:
             raise ValueError(f"statistic must be one of {list(funcs)}, got {statistic!r}")
         if not pairs:
             raise ValueError("give the pairs of types, e.g. [('block:cell', 'block:cell')]")
+        if part != "fit":
+            import warnings
+
+            warnings.warn(
+                f"part={part!r}: the simulations have the density of the fit part "
+                f"({self.split.fracs.get('fit', float('nan')):g} of the points), the "
+                f"{part!r} part another thinning ({self.split.fracs.get(part, float('nan')):g}); "
+                "the comparison is biased, use part='fit'",
+                stacklevel=2,
+            )
         kw = {"domain": self.domain, "support": self.support, "pairs": pairs, "r": r}
         if correction is not None:
             kw["correction"] = correction
@@ -718,9 +783,13 @@ class Smalti:
                 },
                 "spacing_um": self.spacing_um,
                 "latent_kw": _plain(self.latent_kw),
+                # the defaults latent_kw was applied over (they changed once; files
+                # without this key were written under LATENT_NB68)
+                "latent_defaults": _plain(LATENT_DEFAULTS),
                 "calib_weight": self.calib_weight,
                 "seed": self.seed,
                 "mask_hard_core": self.mask_hard_core,
+                "trend_scale_um": self.trend_scale_um,
             },
             "covariates": None
             if cov is None
@@ -757,6 +826,10 @@ class Smalti:
             sp["seed"],
             None if sp["groups"] is None else _array_from(sp["groups"]),
         )
+        latent_kw = s["latent_kw"]
+        if s["intensity"] == "latent":
+            # the defaults of the time of saving, so a file loads as it was fitted
+            latent_kw = dict(s.get("latent_defaults", LATENT_NB68)) | dict(latent_kw)
         hc = s["hard_core"]
         basis = RadialBasis(np.array(s["basis"]["centres"]), np.array(s["basis"]["widths"]),
                             s["basis"]["r_max"])  # fmt: skip
@@ -797,9 +870,10 @@ class Smalti:
             split=split,
             basis=basis,
             spacing_um=s["spacing_um"],
-            latent_kw=s["latent_kw"],
+            latent_kw=latent_kw,
             calib_weight=s["calib_weight"],
             seed=s["seed"],
+            trend_scale_um=s.get("trend_scale_um"),  # None in files from before the option
         )
         out.interaction_kind = it["class"]
         out.mask_hard_core = s.get("mask_hard_core", False)
@@ -930,6 +1004,12 @@ class _SmaltiPlots:
         from smalti import pl
 
         return pl.latent_umap(embedding, clusters, **kw)
+
+    def envelope(self, curves, tests=None, **kw):
+        """`smalti.pl.envelope` of the result of `Smalti.envelope`."""
+        from smalti import pl
+
+        return pl.envelope(curves, tests, **kw)
 
     def clusters_on_section(self, clusters, *, fields: pd.DataFrame | None = None, **kw):
         """`smalti.pl.clusters_on_section` on ``sm.fields()`` (or ``fields``) and ``sm.domain``."""

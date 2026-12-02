@@ -26,14 +26,15 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+import latent_covariates
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
 
-from smalti import Domain, PointPattern, Smalti, compare, pl
+from smalti import LATENT_NB68, Domain, PointPattern, Smalti, compare, pl
 from smalti.model import HardCore
-from smalti.pp import Covariates, Split
+from smalti.pp import Split
 
 SECTION = "GSM8516368"
 HERE = Path(__file__).resolve().parent
@@ -62,8 +63,9 @@ split = Split(pp, df.part_ref.map({s: k for k, s in enumerate(FRACS)}).to_numpy(
 
 
 def covariates(quad, split):
-    with np.load(OUT / "covariates_ref_smalti.npz") as z:
-        return Covariates(z["values"], tuple(str(n) for n in z["names"]), quad)
+    # the 11 nb68 channels, density included: the saved reference fits were fitted
+    # on them (reproduction only; the default is without, see latent_covariates.py)
+    return latent_covariates.covariates(quad, split, with_density=True)
 
 
 common = {"support": {"cell": "tissue", "microbe": ["tissue", "lumen"]},
@@ -73,7 +75,7 @@ setups = {
     "Region (embedding)": ({}, "model_region_emb.pt"),
     "Latent-rec (embedding)": (
         {"intensity": "latent", "covariates": covariates,
-         "latent_kw": {"private_dims": {"microbe": 16}, "private_hidden": (32,)}},
+         "latent_kw": LATENT_NB68 | {"private_dims": {"microbe": 16}, "private_hidden": (32,)}},
         "model_latent_rec_emb.pt",
     ),
 }  # fmt: skip

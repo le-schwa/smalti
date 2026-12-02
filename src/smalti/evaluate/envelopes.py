@@ -18,7 +18,7 @@ Global envelope tests for spatial processes. *JRSS B* 79, 381-404.
 
 from __future__ import annotations
 
-import os
+import math
 import warnings
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -43,9 +43,10 @@ _WORKER: dict = {}
 
 
 def _init_worker(model, args) -> None:
-    import torch
 
-    torch.set_num_threads(int(os.environ.get("SMALTI_THREADS", "1")))
+    from smalti import set_threads
+
+    set_threads(default=1)  # SMALTI_THREADS, if set
     hc = args.get("hard_core")
     if isinstance(hc, tuple):  # sent as (r0, penalty): HardCore holds a mapping proxy
         from smalti.model.hardcore import HardCore
@@ -118,7 +119,7 @@ def simulate_many(
 
     Examples
     --------
-    >>> sims = simulate_many(sm, 19, n_jobs=8, n_sweeps=60, burn_in=30)
+    >>> sims = simulate_many(sm, 199, n_jobs=8)  # 600 sweeps, burn-in 400 by default
     """
     n = int(n)
     if n < 1:
@@ -288,6 +289,25 @@ def _bh(p: np.ndarray) -> np.ndarray:
 # envelope
 
 
+def _warn_resolution(n_sim: int, n_pairs: int, alpha: float) -> None:
+    """Warn if the smallest p, ``1 / (n_sim + 1)``, is above ``alpha / n_pairs``.
+
+    Benjamini-Hochberg gives a pair that is the only extreme one ``p_bh = n_pairs
+    * p``, so with ``1 / (n_sim + 1) > alpha / n_pairs`` a single deviating pair
+    can never be significant; only several pairs at the smallest p together can.
+    """
+    if n_pairs < 1 or 1.0 / (n_sim + 1) <= alpha / n_pairs:
+        return
+    need = math.ceil(n_pairs / alpha) - 1
+    warnings.warn(
+        f"{n_sim} simulations for {n_pairs} pairs: the smallest p, 1/(n_sim+1) = "
+        f"{1 / (n_sim + 1):.3g}, is above alpha/pairs = {alpha / n_pairs:.3g}, so after "
+        f"Benjamini-Hochberg a single deviating pair cannot be significant; use at least "
+        f"{need} simulations",
+        stacklevel=3,
+    )
+
+
 def envelope(
     statistic: Callable[[PointPattern], pd.DataFrame],
     observed: PointPattern,
@@ -317,6 +337,11 @@ def envelope(
         Distances that enter the global test and the global envelope (e.g.
         above the hard core); all by default. The curves keep every ``r``.
 
+    Warns if ``1 / (n_sim + 1) > alpha / (number of pairs)``: then a pair
+    that deviates on its own cannot pass the Benjamini-Hochberg correction;
+    the message names the number of simulations needed, ``ceil(pairs / alpha)
+    - 1`` (199 for 10 pairs at 0.05).
+
     Returns
     -------
     curves : pd.DataFrame
@@ -341,6 +366,7 @@ def envelope(
     if not len(simulated):
         raise ValueError("no simulated patterns")
     obs = statistic(observed)
+    _warn_resolution(len(simulated), obs.groupby(KEYS, sort=False).ngroups, alpha)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # NaN for tiny types in single draws
         sims = [statistic(p) for p in simulated]

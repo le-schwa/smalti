@@ -216,7 +216,9 @@ def test_hard_core_only(fit, quad):
 
 
 def test_attraction_diverges_without_saturation(fit, quad):
-    kwargs = {"n_sweeps": 60, "burn_in": 0, "stop_if_n_exceeds": 600}
+    # a sweep is ceil(Z) steps (Z is small here), so a diverging chain grows by at
+    # most ceil(Z) points per sweep: 200 sweeps leave room to cross 600 early
+    kwargs = {"n_sweeps": 200, "burn_in": 0, "stop_if_n_exceeds": 600}
     _, trace = birth_death(
         model(fill=1.0),
         quad,
@@ -225,7 +227,7 @@ def test_attraction_diverges_without_saturation(fit, quad):
         rng=np.random.default_rng(0),
         **kwargs,
     )
-    assert trace.diverged.all() and trace.n.iloc[-1] > 600 and trace.sweep.iloc[-1] < 59
+    assert trace.diverged.all() and trace.n.iloc[-1] > 600 and trace.sweep.iloc[-1] < 199
     _, trace = birth_death(
         model(fill=1.0, saturation=Saturation(3.0)),
         quad,
@@ -234,7 +236,7 @@ def test_attraction_diverges_without_saturation(fit, quad):
         rng=np.random.default_rng(0),
         **kwargs,
     )
-    assert not trace.diverged.any() and trace.sweep.iloc[-1] == 59
+    assert not trace.diverged.any() and trace.sweep.iloc[-1] == 199
 
 
 # 5. Reproducible

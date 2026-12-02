@@ -74,6 +74,7 @@ def fit(
     epochs: int = 500,
     grad_clip: float | None = 5.0,
     weight_decay: float = 0.0,
+    weight_decay_latent: float = 0.0,
     restore_best: bool = True,
     log_every: int = 0,
     weights: Mapping[str, float] | None = None,
@@ -131,7 +132,14 @@ def fit(
         against single oversized steps that would push ``exp(S)`` into
         overflow over the whole quadrature.
     weight_decay : float
-        L2 penalty on the parameters, >= 0.
+        L2 penalty on the parameters, >= 0 (with ``weight_decay_latent`` > 0:
+        on all parameters outside the latent field).
+    weight_decay_latent : float
+        L2 penalty on the parameters of the `Latent` terms of the model
+        (encoder, decoder, ground and mark nets of the field), >= 0. 0
+        (default): one parameter group with ``weight_decay``, as before.
+        Otherwise Adam gets two groups: the latent parameters with
+        ``weight_decay_latent`` and all others with ``weight_decay``.
     restore_best : bool
         Load the parameters of the best validation epoch at the end; without
         ``loss_val`` the model keeps its last parameters.
@@ -168,6 +176,10 @@ def fit(
         raise ValueError(f"lr must be finite and > 0, got {lr!r}")
     if not (math.isfinite(weight_decay) and weight_decay >= 0):
         raise ValueError(f"weight_decay must be finite and >= 0, got {weight_decay!r}")
+    if not (math.isfinite(weight_decay_latent) and weight_decay_latent >= 0):
+        raise ValueError(
+            f"weight_decay_latent must be finite and >= 0, got {weight_decay_latent!r}"
+        )
     if grad_clip is not None and not (math.isfinite(grad_clip) and grad_clip > 0):
         raise ValueError(f"grad_clip must be None or finite and > 0, got {grad_clip!r}")
     if int(log_every) != log_every or log_every < 0:
@@ -182,7 +194,17 @@ def fit(
     if not params:
         raise ValueError("model has no trainable parameters")
 
-    opt = torch.optim.Adam(params, lr=lr, weight_decay=weight_decay)
+    if weight_decay_latent > 0:
+        latent, rest = parameter_groups(model)
+        if not latent:
+            raise ValueError("weight_decay_latent needs a model with a Latent term")
+        opt = torch.optim.Adam(
+            [{"params": rest, "weight_decay": weight_decay},
+             {"params": latent, "weight_decay": weight_decay_latent}],
+            lr=lr,
+        )  # fmt: skip
+    else:
+        opt = torch.optim.Adam(params, lr=lr, weight_decay=weight_decay)
     every = max(epochs // 100, 1)
     rows: list[dict[str, float]] = []
     best, best_epoch, best_state = np.inf, None, None
@@ -231,6 +253,19 @@ def fit(
     if loss_val is not None:
         trace["best"] = trace.epoch == best_epoch
     return trace
+
+
+def parameter_groups(model: nn.Module) -> tuple[list[Tensor], list[Tensor]]:
+    """``(latent, rest)``: the trainable parameters of the `Latent` terms and all others.
+
+    Every trainable parameter of ``model`` is in exactly one of the two lists,
+    in the order of ``model.parameters()``.
+    """
+    from smalti.model.latent import Latent
+
+    in_latent = {id(p) for m in model.modules() if isinstance(m, Latent) for p in m.parameters()}
+    params = [p for p in model.parameters() if p.requires_grad]
+    return [p for p in params if id(p) in in_latent], [p for p in params if id(p) not in in_latent]
 
 
 def _combine(

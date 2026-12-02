@@ -77,7 +77,8 @@ def test_log_density_of_one_point_is_the_kernel(quad):
     centre = np.array([105.0, 55.0])  # a node
     pp = make([centre, (150.0, 20.0)], [0, 2])
     bandwidth = 30.0
-    cov = log_density(pp, quad, block="cell", bandwidth_um=bandwidth)
+    with pytest.warns(UserWarning, match="self-signal"):
+        cov = log_density(pp, quad, block="cell", bandwidth_um=bandwidth)
     assert cov.names == ("cell:logdens",)
     dens = np.expm1(cov.values[:, 0])
     i0 = np.argmin(np.linalg.norm(quad.xy - centre, axis=1))
@@ -88,9 +89,20 @@ def test_log_density_of_one_point_is_the_kernel(quad):
     )
     # mode="constant": the mass that falls off the raster (5.5 cells to the y edges) is lost
     assert 0.8 < dens.sum() < 1.0
-    assert log_density(pp, quad, block="microbe", name="mic:logdens").names == ("mic:logdens",)
+    mic = log_density(pp, quad, block="microbe", name="mic:logdens", warn=False)
+    assert mic.names == ("mic:logdens",)
     with pytest.raises(ValueError, match="unknown block"):
-        log_density(pp, quad, block="host")
+        log_density(pp, quad, block="host", warn=False)
+
+
+def test_log_density_warns_once_per_call_unless_told_not_to(quad):
+    pp = make([(105.0, 55.0)], [0])
+    with pytest.warns(UserWarning, match="diagnostics only") as record:
+        log_density(pp, quad, block="cell")
+    assert len(record) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        log_density(pp, quad, block="cell", warn=False)
 
 
 def test_log_density_does_not_clip_points_outside_the_nodes(quad):
@@ -100,7 +112,7 @@ def test_log_density_does_not_clip_points_outside_the_nodes(quad):
     keep = quad.xy[:, 0] < 150  # nodes up to x = 145
     q = Quadrature(quad.xy[keep], quad.spacing_um, quad.blocks, quad.in_support[keep])
     point = np.array([175.0, 55.0])  # 3 cells beyond the last node column
-    dens = np.expm1(log_density(make([point], [0]), q, block="cell").values[:, 0])
+    dens = np.expm1(log_density(make([point], [0]), q, block="cell", warn=False).values[:, 0])
     d2 = ((q.xy - point) ** 2).sum(axis=1)
     i0 = np.argmin(d2)
     near = d2 <= (3 * 30.0) ** 2  # the filter truncates at 4 sd

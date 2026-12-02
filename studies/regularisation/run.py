@@ -38,7 +38,6 @@ where it stopped. ``analyse.py`` summarises and plots.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import time
 import warnings
@@ -161,11 +160,10 @@ def truth_strength() -> pd.Series:
 
 def fit_one(seed: int, kind: str, variant: str, strengths: dict, opts: dict) -> dict:
     """Fit one pattern in one variant; the metrics of the result."""
-    import torch
 
-    from smalti import Smalti, compare
+    from smalti import Smalti, compare, set_threads
 
-    torch.set_num_threads(int(os.environ.get("SMALTI_THREADS", "1")))
+    set_threads(default=1)  # SMALTI_THREADS, if set
     sim, _, _ = pattern(seed)
     truth = T.make_truth()
     t0 = time.perf_counter()

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 
-from smalti import Domain, PointPattern, Smalti
+from smalti import LATENT_DEFAULTS, LATENT_NB68, Domain, PointPattern, Smalti
 from smalti.model import (
     EmbeddingInteraction,
     GibbsModel,
@@ -26,7 +26,7 @@ from smalti.model import (
     pseudo_nll,
     quadrature,
 )
-from smalti.pp import Covariates, log_density, signed_distance, thin
+from smalti.pp import Covariates, signed_distance, thin
 
 SUPPORT = {"cell": "a", "microbe": ["a", "b"]}
 BASIS = RadialBasis.quadratic(20.0, 4)
@@ -63,8 +63,10 @@ HC = {"cell": 1.0}
 
 
 def covs(quad, split):
+    """Covariates that do not come from the points: a fixed function of the
+    coordinates and the depth relative to compartment "b"."""
     return Covariates.concat(
-        log_density(split.fit, quad, block="microbe", bandwidth_um=10.0),
+        Covariates(np.sin(quad.xy / 40.0), ("sin_x", "sin_y"), quad),
         signed_distance(DOMAIN, quad, "b"),
     ).standardise()
 
@@ -91,9 +93,7 @@ def by_hand(intensity: str, kind: str, epochs: int = EPOCHS):
     terms = [Region()]
     calib = 0.0
     if intensity == "latent":
-        terms = [
-            Latent(covs(quad, split), mark_siren_w0=5.0, mark_ce_weight=20.0, seed=0, **LATENT_KW)
-        ]
+        terms = [Latent(covs(quad, split), seed=0, **(LATENT_DEFAULTS | LATENT_KW))]
         calib = 1.0
     cls = EmbeddingInteraction if kind == "embedding" else LinearInteraction
     model = GibbsModel(
@@ -217,6 +217,50 @@ def test_save_and_load(intensity, tmp_path):
     np.testing.assert_array_equal(back.pattern.point_id, sm.pattern.point_id)
     back.fit(2)  # further fitting works, the pins hold
     np.testing.assert_allclose(back.profile(t, m, 8.0), [0.1], atol=1e-6)
+
+
+def test_latent_defaults_and_the_previous_ones():
+    term = smalti(intensity="latent").model.intensity.terms[0]
+    assert (term.mark_ce_weight, term.class_balanced) == (5.0, False)
+    old = smalti(intensity="latent", latent_kw=LATENT_NB68 | LATENT_KW).model.intensity.terms[0]
+    assert (old.mark_ce_weight, old.class_balanced) == (20.0, True)
+
+
+def test_a_file_from_before_the_new_latent_defaults_loads_with_the_old_ones(tmp_path):
+    sm = smalti(intensity="latent")
+    sm.fit(2)
+    sm.save(tmp_path / "new.pt")
+    state = torch.load(tmp_path / "new.pt", weights_only=True)
+    assert dict(state["settings"]["latent_defaults"]) == LATENT_DEFAULTS
+    del state["settings"]["latent_defaults"]  # as written before the change
+    torch.save(state, tmp_path / "old.pt")
+    term = Smalti.load(tmp_path / "old.pt").model.intensity.terms[0]
+    assert (term.mark_ce_weight, term.class_balanced) == (20.0, True)
+    term = Smalti.load(tmp_path / "new.pt").model.intensity.terms[0]
+    assert (term.mark_ce_weight, term.class_balanced) == (5.0, False)
+
+
+def test_the_seed_reaches_the_interaction(tmp_path):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        split = thin(PP, seed=0)
+    fits = {}
+    for name, seed in (("a", 0), ("b", 1), ("c", 0)):
+        sm = smalti(split=split, seed=seed)  # Region, embedding interaction
+        sm.fit(EPOCHS, early_stopping=False)
+        fits[name] = sm
+    a, b, c = fits["a"], fits["b"], fits["c"]
+    assert a.model.interaction.seed == 2 and b.model.interaction.seed == 3  # seed + 2
+    assert torch.equal(a.model.interaction.theta(), c.model.interaction.theta())
+    assert not torch.allclose(a.model.interaction.theta(), b.model.interaction.theta())
+    assert a.pnll() == c.pnll() and a.pnll() != b.pnll()
+    # a saved fit keeps its interaction seed and loads as it was
+    b.save(tmp_path / "b.pt")
+    back = Smalti.load(tmp_path / "b.pt")
+    assert back.model.interaction.seed == 3 and back.pnll() == b.pnll()
+    # an interaction object keeps its own seed
+    inter = EmbeddingInteraction(split.fit.vocab, BASIS, seed=7)
+    assert smalti(split=split, seed=1, interaction=inter).model.interaction.seed == 7
 
 
 def test_simulate():

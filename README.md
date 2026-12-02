@@ -29,6 +29,7 @@ Optional extras, imported only when used (`import smalti` stays light):
 | `anndata` | `smalti.io.from_anndata` |
 | `spatialdata` | `smalti.io.points_from_spatialdata`, `smalti.io.domain_from_spatialdata` |
 | `expression` | `smalti.pp.expression_pcs` (scanpy), covariates for the latent trend |
+| `latent` | `smalti.tl.latent_umap`, `smalti.tl.latent_clusters` (umap-learn, scikit-learn) |
 
 Several at once: `pip install "smalti[plot,anndata,expression] @ git+…"`.
 
@@ -143,7 +144,11 @@ sm = Smalti(pattern, domain, support=…, intensity="latent", covariates=covaria
 
 The covariates are passed as a function because they must be built on the
 quadrature nodes, and the quadrature is created inside `Smalti` from the fit
-split. Build them from the fit split only.
+split. Build them from the fit split only, and not from the point positions
+themselves: a smoothed point density (`smalti.pp.log_density`) of the points the
+model is fitted on gives the trend a self-signal and biases the interaction at
+every distance (`studies/identifiability`). `log_density` is kept for
+diagnostics and warns when called.
 
 Trend and interaction compete for the same structure: whatever the trend cannot
 explain (e.g. tissue folds in a constant-per-compartment trend) ends up in the
@@ -165,7 +170,7 @@ sm.pnll()
 sm.unpin()
 
 # Simulate from the fitted model (birth-death MCMC)
-sim, trace = sm.simulate(n_sweeps=300, burn_in=150)
+sim, trace = sm.simulate()                 # 600 sweeps of ceil(Z) steps, burn-in 400
 smalti.pl.pattern(sim, sm.domain)
 ```
 
@@ -279,22 +284,36 @@ smalti.pl.interaction_heatmap(t_healthy, **scale)
 smalti.pl.interaction_heatmap(d, value="delta")     # Δ I_rel (tumour − healthy), with stars
 ```
 
-The stars say that a difference is larger than the spread between the fits of
-the two sections, i.e. fit reproducibility; with one section per condition they
+The loop varies the subsampling draw and the seed (split and initial weights)
+together, so the stars measure the spread over both. They say that a difference
+is larger than the spread between the fits of the two sections, i.e. fit
+reproducibility; with one section per condition they
 cannot separate the condition from the section. The interaction depends on the
 density (S sums over the neighbours), so as a control thin the denser section to
 the density of the other (cells with `subsample`, the hard core held fixed) and
 repeat the comparison.
 
+## Many fits at once
+
+Fits running in parallel processes should share the cores: call
+`smalti.set_threads()` at the start of every worker (it reads the environment
+variable `SMALTI_THREADS`) and set that variable to
+`smalti.threads_per_process(processes)`, i.e. `cores // processes`. Mind the
+memory too: a latent fit of the Ntekas section (~50,000 nodes, 34 types) needs
+~2 GB. On 12 cores and 17 GB, 3 such fits with 4 threads each gave 386 fits
+per hour, 5 with 2 threads 143 and a single fit with all threads 190
+(`benchmarks/threads.py`). The study scripts (`studies/*/run.py`) do this.
+
 ## Defaults
 
-Every default lives in one place: the signature of `Smalti` / `Smalti.fit`, three
-constants of the wrapper, or the building block itself.
+Every default lives in one place: the signature of `Smalti` / `Smalti.fit` /
+`Smalti.envelope`, a constant of the wrapper, or the building block itself.
 
 | Setting | Default | Where |
 |---|---|---|
 | trend | `"region"` | `Smalti(intensity=)` |
-| interaction | `"embedding"` (`embed_dim=8`, `hidden_pair=(32,)`, `seed=2`) | `Smalti(interaction=)`, `EmbeddingInteraction` |
+| interaction | `"embedding"` (`embed_dim=8`, `hidden_pair=(32,)`) | `Smalti(interaction=)`, `EmbeddingInteraction` |
+| seed of the interaction | `seed + 2` of `Smalti(seed=)` (2 for the default seed 0, the class default); an interaction object keeps its own | `interaction_seed`, `INTERACTION_SEED_OFFSET` |
 | radial basis | `RadialBasis.quadratic(120, 8)`: 8 bumps up to 120 µm, dense at short range | `Smalti(basis=)` |
 | saturation | `Saturation(3.0, "soft")` | `Smalti(saturation=)` |
 | quadrature spacing | 20 µm | `Smalti(spacing_um=)` |
@@ -302,9 +321,12 @@ constants of the wrapper, or the building block itself.
 | mass calibration weight | 1.0 for `"latent"`, 0 for `"region"` | `Smalti(calib_weight=)` |
 | training | Adam, 500 epochs, lr 0.01, gradient clipping 5, no weight decay, best `val` epoch restored | `Smalti.fit()`, `smalti.model.fit` |
 | latent: PNLL ramp | weight 0 for 150 epochs, then ramped in over 150; epoch selected from 300 on | `LATENT_RAMP` |
-| latent: mark network | SIREN with $w_0 = 5$, class-balanced mark cross-entropy with weight 20 | `LATENT_DEFAULTS` |
+| latent: mark network | SIREN with $w_0 = 5$, mark cross-entropy with weight 5, not class-balanced (chosen in `studies/latent/`, variant A5) | `LATENT_DEFAULTS` |
+| latent: previous mark network | weight 20, class-balanced: st-analysis nb68 and the workshop paper; pass `latent_kw=LATENT_NB68 \| {...}` to reproduce them (the Ntekas examples do) | `smalti.LATENT_NB68` |
 | latent: field | 16 dimensions, networks of width 64, 16 Monte Carlo samples; losses recon 1, KL 0.1, smooth_z 1, smooth_λ 10 | `Latent` |
 | seed | 0 | `Smalti(seed=)` |
+| simulation | birth-death chains of 600 sweeps of `ceil(Z)` steps each (fixed: a state-dependent sweep is biased), burn-in 400 (the Ntekas cells need ~400 sweeps); `engine="numba"` | `birth_death(n_sweeps=, burn_in=, proposals_per_sweep=, engine=)` |
+| envelopes | 199 simulations (smallest p 0.005: room for a correction over up to 10 pairs); `smalti.evaluate.envelope` warns when one pair alone cannot pass Benjamini–Hochberg | `Smalti.envelope(n_sim=)` |
 
 Deliberately without a default, because they depend on the data: `support`,
 `hard_core` (e.g. `{"cell": 8.4}` for the Ntekas section, set just below the
@@ -318,15 +340,17 @@ covariates, and `sizes` for $I_\mathrm{rel}$.
 
 | Module | Contents |
 |---|---|
-| `smalti` | `PointPattern`, `Domain`, `Smalti` |
+| `smalti` | `PointPattern`, `Domain`, `Smalti`, `LATENT_DEFAULTS`, `LATENT_NB68` |
 | `smalti.io` | `from_anndata`, `points_from_spatialdata`, `domain_from_spatialdata` |
-| `smalti.pp` | `check_alignment`, `support_mask`, `subsample`, `thin`, `Split`, `Covariates`, `log_density`, `signed_distance`, `expression_pcs` |
+| `smalti.pp` | `check_alignment`, `support_mask`, `subsample`, `thin`, `Split`, `Covariates`, `signed_distance`, `expression_pcs`, `log_density` (diagnostics only) |
 | `smalti.model` | `RadialBasis`, `quadrature`, `LinearInteraction`, `EmbeddingInteraction`, `PinnedInteraction`, `Saturation`, `HardCore`, `GroundMarkIntensity`, `Region`, `Latent`, `GibbsModel`, `gibbs_design`, `pseudo_nll`, `loss_terms`, `fit`, `Ramp`, `birth_death` |
 | `smalti.compare` | `curves`, `compare_curves`, `interaction_strength`, `difference`, `difference_summary`, `shared_scale` |
-| `smalti.pl` | `pattern`, `domain`, `interaction`, `trace`, `compare_interaction`, `interaction_heatmap`, `colors` |
+| `smalti.evaluate` | `simulate_many`, `envelope`, `rank_envelope_test`, `nearest_neighbour_G`, `k_function`, `l_function`, `pair_correlation`, `default_r`, `overlap_area`, `mark_prediction`, `mark_accuracy`, `block_accuracy` |
+| `smalti.tl` | `fields`, `latent_umap`, `latent_clusters`, `cluster_agreement` (`latent_umap` and `latent_clusters` need the extra `latent`) |
+| `smalti.pl` | `pattern`, `domain`, `interaction`, `trace`, `compare_interaction`, `interaction_heatmap`, `envelope`, `field`, `dominant`, `latent_umap`, `clusters_on_section`, `colors`, `cluster_colors` |
 
 Every plot function draws on a matplotlib axis (`ax=`) and returns it;
-`compare_interaction` returns a figure. `sm.pl.<name>(…)` calls the same function
+`compare_interaction` and `envelope` return a figure. `sm.pl.<name>(…)` calls the same function
 with the data of `sm` filled in.
 
 ## Citation

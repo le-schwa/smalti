@@ -296,7 +296,7 @@ def child(cfg: dict, status: Path, result: Path) -> None:
 
     import smalti.model.likelihood as lik
     from smalti import Domain, PointPattern
-    from smalti._smalti import LATENT_DEFAULTS
+    from smalti._smalti import LATENT_NB68
     from smalti.model import (
         EmbeddingInteraction,
         GibbsModel,
@@ -381,7 +381,9 @@ def child(cfg: dict, status: Path, result: Path) -> None:
     # -- 4 (built first: gibbs_design needs the intensity). Model -----------------
     cov = None
     if model_kind == "latent_emb":
-        with np.load(REF_OUT / "covariates_ref_smalti.npz") as z:
+        # the 11 nb68 channels, as in the timings so far (the encoder cost hardly
+        # depends on the 2 density channels)
+        with np.load(REF_OUT / "covariates_ref_nb68.npz") as z:
             ref_xy, values, names = z["xy"], z["values"], tuple(str(n) for n in z["names"])
         if len(ref_xy) == quad.n_nodes and np.array_equal(ref_xy, quad.xy):
             cov = Covariates(values, names, quad)
@@ -395,7 +397,7 @@ def child(cfg: dict, status: Path, result: Path) -> None:
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(0)
         if model_kind == "latent_emb":
-            terms = [Latent(cov, seed=0, **(LATENT_DEFAULTS | LATENT_KW))]
+            terms = [Latent(cov, seed=0, **(LATENT_NB68 | LATENT_KW))]
         else:
             terms = [Region()]
         sat = Saturation(3.0, "soft")
@@ -515,8 +517,8 @@ def child(cfg: dict, status: Path, result: Path) -> None:
     # -- 7. simulation ---------------------------------------------------------------
     # The interaction is set to 0 first: an untrained interaction is far from a fitted
     # one and drives the chain to several times Z points, while a fitted model holds
-    # about n_fit. With S = 0 the chain is Poisson and settles at n = Z ~ n_fit, the
-    # size a sweep of a fitted model has.
+    # about n_fit. With S = 0 the chain is Poisson and settles at n = Z ~ n_fit; a sweep
+    # is ceil(Z) steps either way, as for a fitted model.
     if cfg.get("simulate") and model_kind != "latent_emb":
         with torch.no_grad():
             for p in model.interaction.parameters():
