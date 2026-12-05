@@ -142,9 +142,11 @@ class Smalti:
     trend_scale_um : float, optional
         Fix the spatial scale of the trend (Region or latent): its final
         ``log lambda_c`` is smoothed with a Gaussian kernel of this standard
-        deviation (µm) on the quadrature grid, per support with an edge
-        correction, and every point reads the smoothed grid bilinearly (see
-        `GroundMarkIntensity`). Fitting, PNLL, fields, type prediction and
+        deviation (µm) on the quadrature grid, within every region of the
+        domain and per support with an edge correction, and every point reads
+        the smoothed grid of its own region bilinearly (see
+        `GroundMarkIntensity`). The boundaries of the domain stay sharp, so a
+        density that jumps there (microbes at the lumen) does not leak across. Fitting, PNLL, fields, type prediction and
         simulation all use the smoothed trend. None (default): no smoothing.
     seed : int
         Seed of the split (if drawn), of the model's initial weights (built
@@ -553,7 +555,7 @@ class Smalti:
         alpha: float = 0.05,
         r_range: tuple[float, float] | None = None,
         seed: int = 0,
-        n_jobs: int = 1,
+        n_jobs: int | None = None,
         simulated: Sequence[PointPattern] | None = None,
         **birth_death_kw,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -589,7 +591,9 @@ class Smalti:
         alpha, r_range
             See `smalti.evaluate.envelope`.
         seed, n_jobs, **birth_death_kw
-            See `smalti.evaluate.simulate_many`.
+            See `smalti.evaluate.simulate_many`. By default the simulations
+            use all available cores; limit them with ``n_jobs`` or the
+            environment variable ``SMALTI_JOBS``.
         simulated : sequence of PointPattern, optional
             Simulations to reuse (e.g. for several statistics).
 

@@ -30,6 +30,7 @@ __all__ = [
     "Domain",
     "PointPattern",
     "Smalti",
+    "available_cores",
     "compare",
     "evaluate",
     "io",
@@ -63,6 +64,24 @@ def set_threads(n: int | None = None, *, default: int | None = None) -> int:
     if n is not None:
         torch.set_num_threads(max(1, int(n)))
     return torch.get_num_threads()
+
+
+def available_cores() -> int:
+    """Cores this process may use.
+
+    ``os.process_cpu_count()`` (Python 3.13+), else the CPU affinity
+    (``len(os.sched_getaffinity(0))``, Linux), else ``os.cpu_count()``; at
+    least 1.
+    """
+    import os
+
+    if hasattr(os, "process_cpu_count"):
+        n = os.process_cpu_count()
+    elif hasattr(os, "sched_getaffinity"):
+        n = len(os.sched_getaffinity(0))
+    else:
+        n = os.cpu_count()
+    return max(1, int(n or 1))
 
 
 def threads_per_process(processes: int) -> int:

@@ -1,9 +1,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 <!-- TODO: add a tests badge once a GitHub Actions workflow exists in .github/workflows/ -->
-<!-- TODO: enable when the docs are live:
 [![Docs](https://readthedocs.org/projects/smalti/badge/?version=latest)](https://smalti.readthedocs.io)
--->
 <!-- TODO: enable when smalti is on PyPI:
 [![PyPI](https://img.shields.io/pypi/v/smalti.svg)](https://pypi.org/project/smalti/)
 -->

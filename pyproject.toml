@@ -32,6 +32,16 @@ latent = [
     "umap-learn>=0.6.0",
     "scikit-learn>=1.9.1",
 ]
+docs = [
+    "sphinx>=8",
+    "pydata-sphinx-theme",
+    "sphinx-book-theme",
+    "myst-nb",
+    "sphinx-autodoc-typehints",
+    "sphinx-copybutton",
+    "sphinx-design",
+    "sphinxcontrib-bibtex",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.27,<0.12.0"]

@@ -150,13 +150,69 @@ def fitted():
 def test_simulate_many_is_reproducible_and_independent_of_n_jobs(fitted):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        one = simulate_many(fitted, 3, seed=4, n_sweeps=6, burn_in=3)
-        two = simulate_many(fitted, 3, seed=4, n_jobs=2, n_sweeps=6, burn_in=3)
+        one = simulate_many(fitted, 3, seed=4, n_jobs=1, n_sweeps=6, burn_in=3)
+        two = simulate_many(fitted, 3, seed=4, n_sweeps=6, burn_in=3)  # n_jobs=None: all cores
     assert len(one) == 3
     for a, b in zip(one, two):
         np.testing.assert_array_equal(a.xy, b.xy)
         np.testing.assert_array_equal(a.mark, b.mark)
     assert not np.array_equal(one[0].xy, one[1].xy)
+
+
+def test_resolve_jobs(monkeypatch):
+    from smalti import available_cores
+    from smalti.evaluate.envelopes import resolve_jobs
+
+    monkeypatch.delenv("SMALTI_JOBS", raising=False)
+    assert resolve_jobs(None, 10_000) == available_cores()
+    assert resolve_jobs(None, 3) == min(3, available_cores())  # at most one per simulation
+    assert resolve_jobs(1, 50) == 1 and resolve_jobs(0, 50) == 1
+    monkeypatch.setenv("SMALTI_JOBS", "2")
+    assert resolve_jobs(None, 50) == 2
+    assert resolve_jobs(5, 50) == 5  # an explicit n_jobs wins over SMALTI_JOBS
+
+
+def test_simulate_many_uses_smalti_jobs(fitted, monkeypatch):
+    from smalti.evaluate import envelopes
+
+    used = []
+    real = envelopes.ProcessPoolExecutor
+
+    def spy(n, *args, **kwargs):
+        used.append(n)
+        return real(n, *args, **kwargs)
+
+    monkeypatch.setattr(envelopes, "ProcessPoolExecutor", spy)
+    monkeypatch.setenv("SMALTI_JOBS", "2")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sims = simulate_many(fitted, 4, seed=1, n_sweeps=4, burn_in=2)
+    assert used == [2] and len(sims) == 4
+    monkeypatch.setenv("SMALTI_JOBS", "1")  # serial: no pool
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        serial = simulate_many(fitted, 4, seed=1, n_sweeps=4, burn_in=2)
+    assert used == [2]
+    for a, b in zip(sims, serial):
+        np.testing.assert_array_equal(a.xy, b.xy)
+
+
+def test_workers_use_one_thread_unless_smalti_threads(fitted, monkeypatch):
+    import torch
+
+    from smalti.evaluate import envelopes
+
+    before = torch.get_num_threads()
+    try:
+        monkeypatch.delenv("SMALTI_THREADS", raising=False)
+        envelopes._init_worker(fitted.model, {})
+        assert torch.get_num_threads() == 1
+        monkeypatch.setenv("SMALTI_THREADS", "2")
+        envelopes._init_worker(fitted.model, {})
+        assert torch.get_num_threads() == 2
+    finally:
+        torch.set_num_threads(before)
+        envelopes._WORKER.clear()
 
 
 def test_simulate_many_warns_on_a_trend(fitted, monkeypatch):

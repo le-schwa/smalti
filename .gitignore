@@ -31,3 +31,7 @@ dist/
 
 # Study outputs
 /studies/*/out/
+
+# Documentation build
+docs/_build/
+docs/api/generated/

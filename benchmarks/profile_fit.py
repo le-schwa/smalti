@@ -155,7 +155,7 @@ def parts(sm, kind: str) -> dict:
         out["trend smoothing (smooth)"] = fwd_bwd(lambda: sm_.smooth(raw))
         smoothed = sm_.smooth(raw).detach().requires_grad_()
         out["trend smoothing (read points + nodes)"] = fwd_bwd(
-            lambda: sm_.read(smoothed, both["trend_cell"], both["trend_w"])
+            lambda: sm_.read(smoothed, both["trend_cell"], both["trend_w"], both["region"])
         )
     lat = [t for t in gm.terms if type(t).__name__ == "Latent"]
     if lat:

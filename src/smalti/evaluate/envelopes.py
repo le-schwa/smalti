@@ -33,7 +33,7 @@ KEYS = ["statistic", "type_a", "type_b", "correction"]
 #: which `simulate_many` warns
 TREND_TOL = 0.03
 
-__all__ = ["envelope", "rank_envelope_test", "simulate_many"]
+__all__ = ["envelope", "rank_envelope_test", "resolve_jobs", "simulate_many"]
 
 
 # ----------------------------------------------------------------------
@@ -72,12 +72,32 @@ def _trend(trace: pd.DataFrame) -> float:
     return float((q2.mean() - q1.mean()) / half.mean())
 
 
+def resolve_jobs(n_jobs: int | None, n_tasks: int) -> int:
+    """Processes for ``n_tasks`` simulations.
+
+    ``n_jobs`` if given; else the environment variable ``SMALTI_JOBS``, if
+    set; else every available core (`smalti.available_cores`). Never more than
+    ``n_tasks`` and at least 1.
+    """
+    import os
+
+    if n_jobs is None:
+        env = os.environ.get("SMALTI_JOBS")
+        if env:
+            n_jobs = int(env)
+        else:
+            from smalti import available_cores
+
+            n_jobs = available_cores()
+    return max(1, min(int(n_jobs), int(n_tasks)))
+
+
 def simulate_many(
     sm,
     n: int,
     *,
     seed: int = 0,
-    n_jobs: int = 1,
+    n_jobs: int | None = None,
     return_traces: bool = False,
     **birth_death_kw,
 ):
@@ -96,9 +116,12 @@ def simulate_many(
         Number of simulations, > 0.
     seed : int
         Root seed of the streams.
-    n_jobs : int
-        Processes; 1 runs in this process. Each worker uses
-        ``SMALTI_THREADS`` (default 1) torch threads.
+    n_jobs : int, optional
+        Processes; 1 runs in this process. None (default): the environment
+        variable ``SMALTI_JOBS`` if set, else all available cores, at most
+        ``n`` (`resolve_jobs`). Limit it with ``n_jobs`` or ``SMALTI_JOBS``,
+        e.g. while fits run. Each worker uses ``SMALTI_THREADS`` (default 1)
+        torch threads.
     return_traces : bool
         Also return the traces.
     **birth_death_kw
@@ -119,7 +142,7 @@ def simulate_many(
 
     Examples
     --------
-    >>> sims = simulate_many(sm, 199, n_jobs=8)  # 600 sweeps, burn-in 400 by default
+    >>> sims = simulate_many(sm, 199)  # all cores; 600 sweeps, burn-in 400 by default
     """
     n = int(n)
     if n < 1:
@@ -129,16 +152,15 @@ def simulate_many(
         raise ValueError("pass seed, not rng; every chain gets its own stream")
     sm.model.eval()
     seeds = np.random.SeedSequence(seed).spawn(n)
-    if n_jobs <= 1:
+    n_jobs = resolve_jobs(n_jobs, n)
+    if n_jobs == 1:
         out = [_draw(s, sm.model, args) for s in seeds]
     else:
         sent = dict(args)
         hc = sent.get("hard_core")
         if hc is not None:
             sent["hard_core"] = (dict(hc.r0), hc.penalty)
-        with ProcessPoolExecutor(
-            min(n_jobs, n), initializer=_init_worker, initargs=(sm.model, sent)
-        ) as ex:
+        with ProcessPoolExecutor(n_jobs, initializer=_init_worker, initargs=(sm.model, sent)) as ex:
             out = list(ex.map(_draw, seeds))
     patterns, traces = [p for p, _ in out], [t for _, t in out]
     bad = []
@@ -337,11 +359,6 @@ def envelope(
         Distances that enter the global test and the global envelope (e.g.
         above the hard core); all by default. The curves keep every ``r``.
 
-    Warns if ``1 / (n_sim + 1) > alpha / (number of pairs)``: then a pair
-    that deviates on its own cannot pass the Benjamini-Hochberg correction;
-    the message names the number of simulations needed, ``ceil(pairs / alpha)
-    - 1`` (199 for 10 pairs at 0.05).
-
     Returns
     -------
     curves : pd.DataFrame
@@ -352,6 +369,14 @@ def envelope(
         One row per pair: ``p`` (ERL), ``p_liberal``, ``p_conservative``,
         ``extreme_rank``, ``n_central``, ``n_sim``, ``p_bh`` (Benjamini-Hochberg
         over the pairs) and ``significant`` (``p_bh <= alpha``).
+
+    Warns
+    -----
+    UserWarning
+        If ``1 / (n_sim + 1) > alpha / (number of pairs)``: then a pair
+        that deviates on its own cannot pass the Benjamini-Hochberg correction;
+        the message names the number of simulations needed,
+        ``ceil(pairs / alpha) - 1`` (199 for 10 pairs at 0.05).
 
     See Also
     --------

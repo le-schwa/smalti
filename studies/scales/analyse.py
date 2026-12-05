@@ -343,16 +343,13 @@ N_SIM = 39
 PAIR = ("Mesothelial cells", "TA cells")
 
 
-def _latent_analyse():
-    """``studies/latent/analyse.py`` (for ``sizes``; its name clashes with this file)."""
-    import importlib.util
-
-    path = HERE.parents[1] / "studies" / "latent" / "analyse.py"
-    sys.path.insert(0, str(path.parent))
-    spec = importlib.util.spec_from_file_location("latent_analyse", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def sizes() -> dict:
+    """Cell radii (median radius of gyration per type, st-analysis baseline) and 2 µm per
+    microbe, as ``studies/latent/analyse.py`` (whose import of ``run`` clashes with ours)."""
+    cells = (HERE.parents[2] / "st-analysis" / "results" / "baseline" / "GSM8516368"
+             / "cells.parquet")  # fmt: skip
+    r = pd.read_parquet(cells).groupby("celltype", observed=True).r_gyr.median()
+    return {("cell", str(k)): float(v) for k, v in r.items()} | {"microbe": 2.0}
 
 
 def strengths(sm, sizes: dict, r_max: float) -> pd.DataFrame:
@@ -416,7 +413,7 @@ def part_d(jobs: int, envelopes: bool) -> None:
 
     from scipy import stats
 
-    sizes = _latent_analyse().sizes()
+    sz = sizes()
     rows, rho_rows, curves = [], [], {}
     sims_dir = OUT / "d_sims"
     sims_dir.mkdir(parents=True, exist_ok=True)
@@ -432,7 +429,7 @@ def part_d(jobs: int, envelopes: bool) -> None:
             pn = sm.pnll(["val", "test"])
             acc = sm.mark_accuracy("test").loc[("cell", "all", "model"), "accuracy"]
             cur, _ = trend_correlogram(sm)
-            per_seed[s] = strengths(sm, sizes, r_max)
+            per_seed[s] = strengths(sm, sz, r_max)
             row = {"label": label, "kind": kind, "R": r_max, "ell": ell, "seed": s,
                    "pnll_val": pn["val"], "pnll_test": pn["test"], "cell_acc": float(acc),
                    "length_cell_um": length(cur["cell"]), "length_all_um": length(cur["all"])}  # fmt: skip
@@ -475,7 +472,10 @@ def part_d(jobs: int, envelopes: bool) -> None:
 
 def d_figures(per: pd.DataFrame, rho: pd.DataFrame, curves: dict) -> None:
     ells = [e for e in R.D_ELLS if e is not None]
-    x_of = {None: 0.0} | {e: e for e in ells}  # "none" at 0
+
+    def x_of(e) -> float:  # "none" at 0
+        return 0.0 if e is None or pd.isna(e) else float(e)
+
     colors = {90.0: "#2a78d6", 120.0: "#eb6834"}
     lat = per[per.kind == "L"]
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.6), layout="constrained")
@@ -483,7 +483,7 @@ def d_figures(per: pd.DataFrame, rho: pd.DataFrame, curves: dict) -> None:
     for r_max in R.D_RANGES:
         for w, ls in (("long", "-"), ("short", ":")):
             t = rho[(rho.kind == "L") & (rho.R == r_max) & (rho.window == w)]
-            ax.plot([x_of[e] for e in t.ell], t.spearman_seed, ls, marker="o", color=colors[r_max],
+            ax.plot([x_of(e) for e in t.ell], t.spearman_seed, ls, marker="o", color=colors[r_max],
                     label=f"latent, R = {int(r_max)}, {w}")  # fmt: skip
             reg = rho[(rho.kind == "R") & (rho.R == r_max) & (rho.window == w)].spearman_seed
             if len(reg):
@@ -494,7 +494,8 @@ def d_figures(per: pd.DataFrame, rho: pd.DataFrame, curves: dict) -> None:
     ax = axes[1]
     for r_max in R.D_RANGES:
         g = lat[lat.R == r_max].groupby("ell", dropna=False).pnll_test.agg(["mean", "std"])
-        xs = [x_of[None if pd.isna(e) else e] for e in g.index]
+        g = g.set_axis([x_of(e) for e in g.index]).sort_index()  # "none" (NaN) first
+        xs = g.index.to_numpy()
         ax.errorbar(xs, g["mean"], g["std"], marker="o", color=colors[r_max], capsize=3,
                     label=f"latent, R = {int(r_max)}")  # fmt: skip
         reg = per[(per.kind == "R") & (per.R == r_max)].pnll_test.mean()
@@ -503,7 +504,8 @@ def d_figures(per: pd.DataFrame, rho: pd.DataFrame, curves: dict) -> None:
     ax = axes[2]
     for r_max in R.D_RANGES:
         g = lat[lat.R == r_max].groupby("ell", dropna=False).length_cell_um.mean()
-        xs = [x_of[None if pd.isna(e) else e] for e in g.index]
+        g = g.set_axis([x_of(e) for e in g.index]).sort_index()  # "none" (NaN) first
+        xs = g.index.to_numpy()
         ax.plot(xs, g.to_numpy(), "o-", color=colors[r_max], label=f"latent, R = {int(r_max)}")
     ax.plot([0, 260], [0, 260], color="0.5", lw=0.8, ls=":", label="length = ell")
     ax.plot([0, 260], [0, 520], color="0.7", lw=0.8, ls="--", label="length = 2 ell")
@@ -521,10 +523,17 @@ def d_figures(per: pd.DataFrame, rho: pd.DataFrame, curves: dict) -> None:
     if curves:
         from smalti import pl
 
-        fig = pl.envelope(curves, None, ncols=1)
-        fig.set_size_inches(10, 6.5)
-        fig.savefig(OUT / "d_envelope_mesothel_ta.png", dpi=130, bbox_inches="tight")
-        plt.close(fig)
+        for r_max in R.D_RANGES:  # pl.envelope takes at most 8 models
+            tag = f", R = {int(r_max)}"
+            sub = {k.removesuffix(tag): v for k, v in curves.items() if k.endswith(tag)}
+            fig = pl.envelope(sub, None, ncols=1)
+            fig.set_size_inches(10, 6.5)
+            fig.suptitle(f"G(r) {PAIR[0]} x {PAIR[1]}, R = {int(r_max)} µm: fit part against "
+                         f"{N_SIM} simulations of the seed-0 fit", x=0.01, ha="left",
+                         fontsize=10)  # fmt: skip
+            fig.savefig(OUT / f"d_envelope_mesothel_ta_R{int(r_max)}.png", dpi=130,
+                        bbox_inches="tight")  # fmt: skip
+            plt.close(fig)
 
 
 def main() -> None:

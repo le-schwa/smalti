@@ -1,0 +1,13 @@
+/* Small adjustments to the pydata-sphinx-theme. */
+
+/* Keep long autosummary names from wrapping mid-identifier. */
+table.autosummary td:first-child {
+    white-space: nowrap;
+}
+
+/* A larger text logo at the top of the sidebar, in place of an image logo. */
+.navbar-brand p.logo__title.title {
+    font-size: 2.4rem !important;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}

@@ -202,3 +202,68 @@ def test_save_load_and_simulation_use_the_smoothed_trend(tmp_path):
     support = sm.quad.type_support(sm.split.fit)
     z = float((np.where(support, np.exp(np.where(support, ll, 0.0)), 0.0)).sum() * sm.quad.weight)
     assert chain.Z == pytest.approx(z, rel=1e-12)
+
+
+class _RegionStep(Term):
+    """``m_c`` = ``level[c]`` in compartment "b" (x >= 200 µm), 0 in "a": a step at the boundary."""
+
+    inputs = ("x",)
+
+    def __init__(self, level) -> None:
+        super().__init__()
+        self.level = torch.as_tensor(level, dtype=torch.float64)
+
+    def provide(self, intensity, xy):
+        return {"x": np.asarray(xy, dtype=np.float64)[:, 0]}
+
+    def forward(self, inputs):
+        x = torch.as_tensor(inputs["x"])
+        m = (x >= 200.0).double()[:, None] * self.level[None, :]
+        return torch.zeros(len(x), dtype=torch.float64), m
+
+
+def test_a_step_at_a_region_boundary_stays_sharp():
+    """The microbes are allowed in "a" and "b"; their trend jumps at the boundary
+    (x = 200 µm) and is constant on either side: smoothing within the regions
+    keeps both levels exactly, at the nodes and at points next to the boundary."""
+    level = [0.0, 0.0, 3.0, -1.0]
+    raw, quad = _intensity([_RegionStep(level)])
+    smooth, _ = _intensity([_RegionStep(level)], scale=30.0)
+    rng = np.random.default_rng(3)
+    near = np.column_stack([200.0 + rng.uniform(-6, 6, 400), rng.uniform(0, HEIGHT, 400)])
+    near = near[np.abs(near[:, 0] - 200.0) > 1e-6]
+    for xy in (quad.xy, near):
+        a, b = raw.log_lambda(xy), smooth.log_lambda(xy)
+        np.testing.assert_array_equal(np.isinf(a), np.isinf(b))
+        ok = np.isfinite(a)
+        np.testing.assert_allclose(b[ok], a[ok], rtol=0, atol=1e-10)
+    for c in (2, 3):  # a real step for both microbe types
+        left = raw.log_lambda(np.array([[190.0, 50.0]]))[0, c]
+        right = raw.log_lambda(np.array([[210.0, 50.0]]))[0, c]
+        assert abs(left - right) > 0.5
+
+
+def test_points_near_a_boundary_read_their_own_region_only():
+    """A smoother over one region (the old behaviour) mixes the levels of both
+    sides at the boundary, in the convolution and in the bilinear read; with
+    the regions every location reads only channels of its own region."""
+    from smalti.model.smoothing import TrendSmoother
+
+    smooth, quad = _intensity([_RegionStep([0.0, 0.0, 3.0, 0.0])], scale=30.0)
+    gm = smooth
+    nodes = gm._raw_log_lambda(gm._grid_inputs)
+    allowed = np.isfinite(nodes.numpy())
+    xy = np.array([[199.0, 50.0], [201.0, 50.0]])  # between the nodes at 197.5 and 202.5
+    inp = gm.inputs(xy)
+    assert list(inp["region"]) == [0, 1]
+    c = 2
+    raw = gm._raw_log_lambda({k: torch.as_tensor(v) for k, v in gm._raw_inputs(xy).items()})
+    old = TrendSmoother(quad, 30.0, allowed)  # one region: across the boundary
+    one = torch.zeros(len(xy), dtype=torch.int64)
+    got_old = old.read(old.smooth(nodes), inp["trend_cell"], inp["trend_w"], one)[:, c]
+    step = float(abs(raw[1, c] - raw[0, c]))
+    assert step > 0.5
+    assert (torch.abs(got_old - raw[:, c]) > 0.4 * step).all()  # both pulled to the middle
+    new = gm._smoother
+    got = new.read(new.smooth(nodes), inp["trend_cell"], inp["trend_w"], inp["region"])[:, c]
+    torch.testing.assert_close(got, raw[:, c], rtol=0, atol=1e-10)

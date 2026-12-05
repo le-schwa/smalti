@@ -290,9 +290,13 @@ class GroundMarkIntensity(nn.Module):
     trend_scale_um : float, optional
         Fix the spatial scale of the trend: the final ``log lambda_c`` of
         every type is smoothed with a Gaussian kernel of this standard
-        deviation (µm) on the node raster of ``grid``, per support with an
-        edge correction, and every location reads the smoothed raster
-        bilinearly (`smalti.model.smoothing.TrendSmoother`). The model is
+        deviation (µm) on the node raster of ``grid``, within every region
+        (compartment) and per support with an edge correction, and every
+        location reads the smoothed raster of its own region bilinearly
+        (`smalti.model.smoothing.TrendSmoother`). The boundaries of the
+        domain stay sharp: they are given, and a density that jumps there
+        (e.g. microbes at the lumen) must not leak into the other side; a
+        region's level ``base[r]`` is kept exactly. The model is
         evaluated at all nodes of ``grid`` on every call (one draw of a
         latent field); ``p_c`` follows from the smoothed ``lambda_c``. None
         (default): no smoothing, every location reads its own inputs.
@@ -372,7 +376,8 @@ class GroundMarkIntensity(nn.Module):
             raw = self._raw_inputs(grid.xy)
             if (raw["region"] < 0).any():
                 raise ValueError("nodes of the grid lie outside every compartment")
-            self._smoother = TrendSmoother(grid, self.trend_scale_um, allowed[raw["region"]])
+            self._smoother = TrendSmoother(grid, self.trend_scale_um, allowed[raw["region"]],
+                                           raw["region"])  # fmt: skip
             self._grid_inputs = {k: torch.as_tensor(np.array(v)) for k, v in raw.items()}
 
     @classmethod
@@ -546,8 +551,8 @@ class GroundMarkIntensity(nn.Module):
         if r.numel() and (r.min() < 0 or r.max() >= len(self.regions)):
             raise ValueError(f"region indices must lie in [0, {len(self.regions)})")
         nodes = self._raw_log_lambda(self._grid_inputs)  # (M, T)
-        smoothed = self._smoother.smooth(nodes)  # (T, H * W)
-        out = self._smoother.read(smoothed, inputs["trend_cell"], inputs["trend_w"])
+        smoothed = self._smoother.smooth(nodes)  # (pairs + 1, H * W)
+        out = self._smoother.read(smoothed, inputs["trend_cell"], inputs["trend_w"], r)
         allowed = self.allowed_rt[r]
         return torch.where(allowed, out, torch.full_like(out, -math.inf))
 
