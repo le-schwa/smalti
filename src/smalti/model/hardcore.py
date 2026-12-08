@@ -18,14 +18,14 @@ saturation, so that a bound on ``S`` can never cap the exclusion).
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
 import numpy as np
 
 from smalti.data.pattern import PointPattern
-from smalti.model.basis import _pairs
+from smalti.model.basis import RadialBasis, _pairs
 
 ZERO_TOL = 1e-9  # distance up to which a pair counts as coincident, as in neighbour_sums
 
@@ -181,7 +181,12 @@ class HardCore:
             raise ValueError(f"unknown blocks {unknown}; blocks are {list(pattern.blocks)}")
 
 
-def hard_core_mask(vocab, basis, hard_core: HardCore | None, rule: str = "centre") -> np.ndarray:
+def hard_core_mask(
+    vocab: Sequence[tuple[str, str]],
+    basis: RadialBasis,
+    hard_core: HardCore | None,
+    rule: str = "centre",
+) -> np.ndarray:
     """Which coefficients of the interaction are free, given the hard core of each pair.
 
     Below ``r0`` no pair of a hard-core pair is ever observed, so a bump that
@@ -226,7 +231,7 @@ def hard_core_mask(vocab, basis, hard_core: HardCore | None, rule: str = "centre
     >>> m = hard_core_mask([("cell", "A"), ("microbe", "x")], basis, HardCore({"cell": 8.4}))
     >>> m[:, 0, 0]          # cell x cell: the bumps at 0 and 2.4 µm are fixed
     array([False, False,  True,  True,  True,  True,  True,  True])
-    >>> m[:, 0, 1].all()    # cell x microbe: no hard core, all free
+    >>> bool(m[:, 0, 1].all())    # cell x microbe: no hard core, all free
     True
     """
     if rule not in ("centre", "half_width"):

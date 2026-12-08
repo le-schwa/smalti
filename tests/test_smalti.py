@@ -93,7 +93,9 @@ def by_hand(intensity: str, kind: str, epochs: int = EPOCHS):
     terms = [Region()]
     calib = 0.0
     if intensity == "latent":
-        terms = [Latent(covs(quad, split), seed=0, **(LATENT_DEFAULTS | LATENT_KW))]
+        # Smalti's defaults: private columns for the block "microbe", recon 9 / F (Latent)
+        kw = LATENT_DEFAULTS | LATENT_KW | {"private_dims": {"microbe": 16}}
+        terms = [Latent(covs(quad, split), seed=0, **kw)]
         calib = 1.0
     cls = EmbeddingInteraction if kind == "embedding" else LinearInteraction
     model = GibbsModel(
@@ -222,12 +224,14 @@ def test_save_and_load(intensity, tmp_path):
 def test_latent_defaults_and_the_previous_ones():
     term = smalti(intensity="latent").model.intensity.terms[0]
     assert (term.mark_ce_weight, term.class_balanced) == (5.0, False)
+    assert term.mark_siren_w0 is None  # tanh mark net
     old = smalti(intensity="latent", latent_kw=LATENT_NB68 | LATENT_KW).model.intensity.terms[0]
     assert (old.mark_ce_weight, old.class_balanced) == (20.0, True)
 
 
 def test_a_file_from_before_the_new_latent_defaults_loads_with_the_old_ones(tmp_path):
-    sm = smalti(intensity="latent")
+    # files of that time have a SIREN mark net (mark_siren_w0=5, as in LATENT_NB68)
+    sm = smalti(intensity="latent", latent_kw=LATENT_KW | {"mark_siren_w0": 5.0})
     sm.fit(2)
     sm.save(tmp_path / "new.pt")
     state = torch.load(tmp_path / "new.pt", weights_only=True)
@@ -275,7 +279,7 @@ def test_errors():
     with pytest.raises(ValueError, match="needs covariates"):
         smalti(intensity="latent", covariates=None)
     with pytest.raises(ValueError, match="covariates are for"):
-        smalti(covariates=covs)
+        smalti(intensity="region", covariates=covs)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         split = thin(PP, seed=0)
@@ -300,3 +304,15 @@ def test_import_smalti_loads_no_torch():
         "assert 'torch' in sys.modules\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_version_matches_pyproject_and_citation():
+    import tomllib
+    from pathlib import Path
+
+    import smalti as package
+
+    root = Path(__file__).resolve().parents[1]
+    with open(root / "pyproject.toml", "rb") as f:
+        assert package.__version__ == tomllib.load(f)["project"]["version"]
+    assert f"version: {package.__version__}" in (root / "CITATION.cff").read_text()

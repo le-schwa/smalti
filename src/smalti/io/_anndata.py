@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
 from smalti.data.pattern import PointPattern
+
+if TYPE_CHECKING:
+    import anndata
 
 
 def _import_anndata():
@@ -94,7 +98,7 @@ def _obsm_xy(adata, spatial_key: str) -> np.ndarray:
 
 
 def from_anndata(
-    adata,
+    adata: anndata.AnnData,
     mark: str,
     *,
     block: str | None = None,

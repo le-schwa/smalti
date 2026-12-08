@@ -541,7 +541,7 @@ def _condition_fit(targets: dict, seed: int):
     sim, _ = birth_death(truth, quad, empty, intensity=intensity, hard_core=HardCore({"cell": R0}),
                          n_sweeps=N_SWEEPS, burn_in=BURN_IN, rng=np.random.default_rng(seed))  # fmt: skip
     sm = Smalti(sim, domain, support, hard_core={"cell": R0}, interaction="linear", split=SPLIT,
-                seed=seed)  # fmt: skip
+                seed=seed, basis=basis)  # the truth's basis  # fmt: skip
     sm.fit(epochs=150, restore_best=False)
     return sm
 

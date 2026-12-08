@@ -227,7 +227,7 @@ def dominant(
 
 
 def cluster_colors(k: int) -> list[str]:
-    """Colours of clusters ``0 .. k-1``: viridis along the order (the latent PC1).
+    """Colours of clusters ``0`` to ``k - 1``: viridis along the order (the latent PC1).
 
     As in the workshop paper: ``viridis`` at ``linspace(0.04, 0.96, k)``, so
     neighbouring numbers are neighbouring positions on the leading latent
@@ -246,7 +246,7 @@ def _cluster_handles(clusters: np.ndarray, colors: list[str]) -> list:
 
 
 def latent_umap(
-    embedding,
+    embedding: np.ndarray | tuple[np.ndarray, np.ndarray],
     clusters: np.ndarray,
     *,
     max_points: int | None = 30_000,

@@ -278,7 +278,13 @@ class _Overlap:
         )
 
 
-def overlap_area(domain: Domain, mask_a, mask_b, dxy, reach: float | None = None) -> np.ndarray:
+def overlap_area(
+    domain: Domain,
+    mask_a: np.ndarray,
+    mask_b: np.ndarray,
+    dxy: np.ndarray | Sequence[float],
+    reach: float | None = None,
+) -> np.ndarray:
     """``gamma_ab(h) = |W_a ∩ (W_b - h)|`` in µm² at offsets ``h`` = ``dxy`` (m, 2) µm.
 
     The area of the points ``x`` of ``W_a`` with ``x + h`` in ``W_b``: the

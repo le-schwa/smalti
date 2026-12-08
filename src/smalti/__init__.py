@@ -1,4 +1,4 @@
-"""smalti.
+"""smalti: Spatial Marked point processes with Analysis, Latent Trends and Interactions.
 
 `Smalti`, the wrapper for the standard analysis, `pl`, the plots, `compare`,
 the comparison of interaction curves, `evaluate`, the checks of a fitted model
@@ -19,6 +19,8 @@ from smalti.data import Domain, PointPattern
 if TYPE_CHECKING:
     from smalti import compare, evaluate, pl, tl
     from smalti._smalti import LATENT_DEFAULTS, LATENT_NB68, Smalti
+
+__version__ = "0.2.0"
 
 _LAZY = {"Smalti": "smalti._smalti", "LATENT_DEFAULTS": "smalti._smalti",
          "LATENT_NB68": "smalti._smalti"}  # fmt: skip

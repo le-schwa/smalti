@@ -25,6 +25,7 @@ from __future__ import annotations
 import itertools
 import warnings
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -88,7 +89,12 @@ def _r_range(inter, table: pd.DataFrame | None) -> tuple[float, float]:
 # curves
 
 
-def curves(obj, r=None, *, hard_core: HardCore | None = None) -> pd.DataFrame:
+def curves(
+    obj: Any,
+    r: np.ndarray | Sequence[float] | None = None,
+    *,
+    hard_core: HardCore | None = None,
+) -> pd.DataFrame:
     """``phi(r)`` of every unordered type pair, as one long table.
 
     Parameters
@@ -287,7 +293,7 @@ def _on(r_model: np.ndarray, phi: np.ndarray, x: np.ndarray) -> np.ndarray:
 def compare_curves(
     models: Mapping[str, object],
     *,
-    r=None,
+    r: np.ndarray | Sequence[float] | None = None,
     hard_core: HardCore | None = None,
     ref: str | None = None,
 ) -> pd.DataFrame:
@@ -432,7 +438,7 @@ def _bh(p: np.ndarray) -> np.ndarray:
 
 
 def interaction_strength(
-    models,
+    models: Any,
     *,
     window: tuple[float, float] | None = None,
     sizes: Mapping | None = None,

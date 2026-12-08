@@ -33,7 +33,7 @@ the fit part.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -168,12 +168,12 @@ def _table(model, design: GibbsDesign, within: str) -> tuple[pd.DataFrame, dict]
 
 
 def mark_prediction(
-    sm_or_model,
+    sm_or_model: Any,
     design: GibbsDesign | str = "test",
     *,
     within: Literal["block", "all"] = "block",
     return_proba: bool = False,
-):
+) -> pd.DataFrame | tuple[pd.DataFrame, np.ndarray]:
     """Predicted type distribution ``p(c | u)`` at every point of a scored part.
 
     Parameters
@@ -310,7 +310,7 @@ def _fit_pattern(fit_pp, vocab):
 
 
 def mark_accuracy(
-    sm_or_model,
+    sm_or_model: Any,
     part: GibbsDesign | str = "test",
     *,
     by: str | None = None,
@@ -426,7 +426,7 @@ def _block_scores(rank, yb, log_p, blocks) -> dict:
 
 
 def block_accuracy(
-    sm_or_model,
+    sm_or_model: Any,
     part: GibbsDesign | str = "test",
     *,
     by: str | None = None,

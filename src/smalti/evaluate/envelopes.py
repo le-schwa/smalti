@@ -22,6 +22,7 @@ import math
 import warnings
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -93,14 +94,14 @@ def resolve_jobs(n_jobs: int | None, n_tasks: int) -> int:
 
 
 def simulate_many(
-    sm,
+    sm: Any,
     n: int,
     *,
     seed: int = 0,
     n_jobs: int | None = None,
     return_traces: bool = False,
-    **birth_death_kw,
-):
+    **birth_death_kw: Any,
+) -> list[PointPattern] | tuple[list[PointPattern], list[pd.DataFrame]]:
     """``n`` independent simulations of a fitted `Smalti`.
 
     Every chain is `Smalti.simulate` (`birth_death` with the model, the

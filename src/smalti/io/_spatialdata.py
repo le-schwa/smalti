@@ -19,7 +19,7 @@ through the pixel centres instead, half a pixel off; it is not used here.)
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
@@ -27,6 +27,9 @@ import pandas as pd
 from smalti.data.domain import Domain
 from smalti.data.pattern import PointPattern
 from smalti.io._anndata import _check_unit, _pattern
+
+if TYPE_CHECKING:
+    import spatialdata
 
 _TOL = 1e-9  # relative tolerance for "no rotation / shear" and "equal scale"
 
@@ -99,7 +102,7 @@ def _region_xy(sdata, region: str, coordinate_system: str) -> pd.DataFrame:
 
 
 def points_from_spatialdata(
-    sdata,
+    sdata: spatialdata.SpatialData,
     *,
     table: str | None = None,
     points: str | None = None,
@@ -223,7 +226,7 @@ def points_from_spatialdata(
 
 
 def domain_from_spatialdata(
-    sdata,
+    sdata: spatialdata.SpatialData,
     labels: str,
     *,
     names: Mapping[int, str] | None = None,

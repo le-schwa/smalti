@@ -150,7 +150,11 @@ class TrendSmoother:
         return y[:, :h, :w]
 
     def _convolve_direct(self, x: Tensor) -> Tensor:
-        """The direct separable convolution (reference for the FFT one)."""
+        """The direct separable convolution: the reference implementation of `_convolve`.
+
+        Used only by ``tests/test_smoothing.py``, which checks the FFT convolution
+        against it.
+        """
         k = self.kernel.to(x.dtype)
         n = len(k)
         y = F.conv2d(x[:, None], k.view(1, 1, 1, n), padding=(0, n // 2))

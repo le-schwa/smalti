@@ -43,8 +43,22 @@ from smalti.model.quadrature import Quadrature
 
 if TYPE_CHECKING:
     from smalti.model.likelihood import GibbsDesign
+    from smalti.pp.covariates import Covariates
 
 DEFAULT_WEIGHTS = {"recon": 1.0, "kl": 0.1, "smooth_z": 1.0, "smooth_lambda": 10.0}
+
+
+class _Default(float):
+    """A default value that can be told apart from the same value passed explicitly."""
+
+    def __repr__(self) -> str:
+        return f"{float(self):g}"
+
+
+#: Default of ``Latent(recon_channels=...)``: reconstruction weight ``9 / F``
+#: (9 is the number of channels of the earlier encoder input, on which the
+#: weight 1 was chosen)
+RECON_CHANNELS = _Default(9.0)
 
 
 # ----------------------------------------------------------------------
@@ -256,7 +270,7 @@ class Latent(Term):
     improved the test PNLL over a SIREN (Sitzmann et al., 2020) of matched
     capacity by 0.029 +- 0.013 over three seeds and on a second section. A
     SIREN with ``w0 = 5`` is the mark net of the workshop paper (Schwarzmeier & Müller, 2026)
-    and the default of `smalti.Smalti`.
+    and of the poster model; `smalti.Smalti` uses tanh by default.
     `GroundMarkIntensity` adds them to its own base and prior:
 
         log lambda_c(u) = base[r(u)] + g(u) + log softmax_allowed(log pi_c + m_c(u)).
@@ -319,8 +333,19 @@ class Latent(Term):
         (default, as ``class_balanced_marks=True``); False gives the plain
         mean.
     weights : mapping of str to float, optional
-        Weights of the loss terms, merged into ``DEFAULT_WEIGHTS`` (recon 1,
-        kl 0.1, smooth_z 1, smooth_lambda 10).
+        Weights of the loss terms, merged into ``DEFAULT_WEIGHTS`` (kl 0.1,
+        smooth_z 1, smooth_lambda 10; recon see ``recon_channels``). An
+        explicit ``weights["recon"]`` replaces the default rule of
+        ``recon_channels``.
+    recon_channels : float or None
+        The reconstruction weight is ``recon_channels / F`` (``F`` the number
+        of covariate channels), resolved here, where ``F`` is known. The
+        reconstruction term sums over the channels, so this keeps its size
+        independent of ``F``; the default 9 gives every channel the weight it
+        had in a fit on 9 channels with ``recon = 1`` (9 / 114 on the 114 genes
+        of the Ntekas reference section). None: ``weights["recon"]``, or 1.
+        Passing ``recon_channels`` explicitly together with ``weights["recon"]``
+        is an error; with the default, ``weights["recon"]`` wins.
     seed : int
         ``torch.manual_seed(seed)`` before the encoder (shared trunk and
         heads, then the private trunk and heads of every listed block in
@@ -345,7 +370,7 @@ class Latent(Term):
 
     def __init__(
         self,
-        covariates,
+        covariates: Covariates,
         *,
         latent_dim: int = 16,
         hidden: Sequence[int] = (64, 64),
@@ -358,6 +383,7 @@ class Latent(Term):
         mark_ce_weight: float = 0.0,
         class_balanced: bool = True,
         weights: Mapping[str, float] | None = None,
+        recon_channels: float | None = RECON_CHANNELS,
         seed: int = 0,
     ) -> None:
         super().__init__()
@@ -383,6 +409,17 @@ class Latent(Term):
             if not (math.isfinite(w) and w >= 0):
                 raise ValueError(f"weight of {name!r} must be finite and >= 0, got {w!r}")
             merged[name] = float(w)
+        explicit_recon = "recon" in (weights or {})
+        if (
+            explicit_recon
+            and recon_channels is not None
+            and not isinstance(recon_channels, _Default)
+        ):
+            raise ValueError("give recon_channels or weights['recon'], not both")
+        if recon_channels is not None and not explicit_recon:
+            if not (math.isfinite(recon_channels) and recon_channels > 0):
+                raise ValueError(f"recon_channels must be finite and > 0, got {recon_channels!r}")
+            merged["recon"] = float(recon_channels / values.shape[1])
 
         self.covariates = covariates
         self.latent_dim = int(latent_dim)

@@ -72,9 +72,8 @@ def recover(seed: int) -> dict[tuple[str, str], float]:
     assert trace.n_violations.max() == 0
     assert sim.min_distance("cell") >= R0
 
-    sm = Smalti(
-        sim, domain, support, hard_core={"cell": R0}, interaction="linear", split=SPLIT, seed=seed
-    )
+    sm = Smalti(sim, domain, support, hard_core={"cell": R0}, interaction="linear", split=SPLIT,
+                seed=seed, basis=RadialBasis.quadratic(120.0, 8))  # the truth's basis  # fmt: skip
     # the last epoch, not early stopping: "val" tends to select (nearly) the Poisson
     # start (see examples/synthetic/README.md), and the test is about the
     # pseudolikelihood

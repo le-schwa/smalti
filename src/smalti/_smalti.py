@@ -7,9 +7,11 @@ it adds no model behaviour. The defaults are those of
 
 from __future__ import annotations
 
+import math
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -28,7 +30,7 @@ from smalti.model.interaction import (
     Pin,
     PinnedInteraction,
 )
-from smalti.model.latent import Latent
+from smalti.model.latent import RECON_CHANNELS, Latent
 from smalti.model.likelihood import GibbsDesign, gibbs_design, loss_terms, pseudo_nll
 from smalti.model.quadrature import Quadrature, quadrature
 from smalti.model.saturation import Saturation
@@ -38,21 +40,37 @@ from smalti.pp.check import check_alignment
 from smalti.pp.covariates import Covariates
 from smalti.pp.split import Split, thin
 
-#: Latent defaults: a mark cross-entropy of weight 5 without class balancing.
-#: Chosen in ``studies/latent/`` (variant A5, Ntekas reference split, 3 seeds): the
-#: validation PNLL of the previous default (weight 20, class-balanced) drops from
-#: 10.491 to 10.388, the fitted type shares match the observed ones (the
-#: class-balancing pulled them towards uniform), and the envelopes keep the
-#: Mesothelial x TA structure that a field without cross-entropy loses.
-LATENT_DEFAULTS = {"mark_siren_w0": 5.0, "mark_ce_weight": 5.0, "class_balanced": False}
+#: Latent defaults: a tanh mark net and a mark cross-entropy of weight 5 without
+#: class balancing. The cross-entropy was chosen in ``studies/latent/`` (variant A5,
+#: Ntekas reference split, 3 seeds): the validation PNLL of the previous default
+#: (weight 20, class-balanced) drops from 10.491 to 10.388, the fitted type shares
+#: match the observed ones (the class-balancing pulled them towards uniform), and
+#: the envelopes keep the Mesothelial x TA structure that a field without
+#: cross-entropy loses. Tanh in the mark net improved the test PNLL over a SIREN of
+#: matched capacity (see `Latent`); the poster model and the workshop paper used a
+#: SIREN with ``w0 = 5`` (``latent_kw={"mark_siren_w0": 5.0}``).
+LATENT_DEFAULTS = {"mark_siren_w0": None, "mark_ce_weight": 5.0, "class_balanced": False}
 #: The previous latent defaults (weight 20, class-balanced cross-entropy), those of
 #: Latent-rec in st-analysis notebook 68, ``examples/ntekas/fit_latent.py`` and the
 #: workshop paper (Schwarzmeier & Müller, 2026). Pass them as ``latent_kw`` to
 #: reproduce those fits: ``Smalti(..., latent_kw=LATENT_NB68 | {...})``.
-LATENT_NB68 = {"mark_siren_w0": 5.0, "mark_ce_weight": 20.0, "class_balanced": True}
+LATENT_NB68 = {
+    "mark_siren_w0": 5.0,
+    "mark_ce_weight": 20.0,
+    "class_balanced": True,
+    "recon_channels": None,  # reconstruction weight 1 (or weights["recon"]), as then
+}
 #: PNLL weight of a latent fit: 0 for 150 epochs, then ramped in over 150
 LATENT_RAMP = Ramp(warmup=150, ramp=150, weight=1.0)
 DEFAULT_FRACS = {"fit": 0.5, "val": 0.2, "test": 0.3}
+#: Default interaction basis: 8 bumps up to R = 90 µm (``studies/scales``, Part D:
+#: the interaction is short-ranged and a shorter R separates it from the trend)
+DEFAULT_R_MAX = 90.0
+#: ``hard_core="auto"``: the exclusion radius of block ``"cell"``, cut to the
+#: smallest observed distance of two cells (rounded down to 0.1 µm)
+DEFAULT_HARD_CORE_UM = 8.4
+#: ``latent_kw["private_dims"]`` by default when the pattern has a block ``"microbe"``
+DEFAULT_PRIVATE_DIMS = {"microbe": 16}
 #: Offset of the seed of a built `EmbeddingInteraction` from ``Smalti.seed``
 INTERACTION_SEED_OFFSET = 2
 
@@ -78,8 +96,13 @@ class Smalti:
     intensity from the building blocks, fits them jointly with early stopping
     on the ``"val"`` part, and gives the PNLL per part, the pair potentials,
     pins, simulation and saving. Everything is the existing smalti code
-    (`quadrature`, `gibbs_design`, `fit`, `pseudo_nll`, ...), with the
-    settings of ``examples/ntekas/fit_latent.py`` as defaults.
+    (`quadrature`, `gibbs_design`, `fit`, `pseudo_nll`, ...). The defaults are
+    the model of the ml4spatialbio workshop poster (smalti v0.2.0) with a tanh
+    instead of a SIREN mark net: with ``covariates`` (e.g.
+    `smalti.pp.expression_field`), ``Smalti(pattern, domain, support,
+    covariates=cov, split=split, latent_kw={"mark_siren_w0": 5.0})`` is that
+    model. Only the split is the dataset's own (the poster used the fixed split
+    of the st-analysis export; the default is a random thinning).
 
     Parameters
     ----------
@@ -89,12 +112,17 @@ class Smalti:
         The observation window with its compartments.
     support : mapping of str to str or sequence of str
         Compartment name(s) per block, as in `quadrature`.
-    hard_core : HardCore or mapping of str to float, optional
+    hard_core : HardCore, mapping of str to float, "auto" or None
         Exclusion radius per block (a mapping becomes ``HardCore(mapping)``);
-        checked on the whole ``pattern``.
-    intensity : {"region", "latent"}
+        checked on the whole ``pattern``. ``"auto"`` (default): 8.4 µm for
+        the block ``"cell"`` if the pattern has one, but below the smallest
+        distance of two cells of ``pattern`` (rounded down to 0.1 µm; a
+        warning says so, e.g. 7.6 µm on the tumour section E514, whose closest
+        cells lie 7.66 µm apart); no other block has one. None: no hard core.
+    intensity : {"auto", "region", "latent"}
         ``"region"``: one level per compartment (`Region`). ``"latent"``: a
-        latent field on ``covariates`` (`Latent`).
+        latent field on ``covariates`` (`Latent`). ``"auto"`` (default):
+        ``"latent"`` if ``covariates`` are given, else ``"region"``.
     interaction : {"embedding", "linear"} or BasisInteraction
         `EmbeddingInteraction` (its default widths and seed) or
         `LinearInteraction`, both with ``basis`` and ``saturation``; or an
@@ -109,8 +137,9 @@ class Smalti:
         seed=seed)``; default ``{"fit": 0.5, "val": 0.2, "test": 0.3}``. Must
         have ``"fit"`` and ``"val"`` (early stopping).
     basis : RadialBasis, optional
-        Default ``RadialBasis.quadratic(120.0, 8)``, or the basis of an
-        ``interaction`` object.
+        Default ``RadialBasis.quadratic(90.0, 8)`` (R = 90 µm), or the basis
+        of an ``interaction`` object. ``RadialBasis.quadratic(120.0, 8)`` is the
+        basis of the workshop paper (Schwarzmeier & Müller, 2026).
     saturation : Saturation or None or "default"
         ``"default"`` is ``Saturation(3.0, "soft")``; None leaves ``S``
         unbounded.
@@ -118,11 +147,15 @@ class Smalti:
         Node spacing of the quadrature.
     latent_kw : mapping, optional
         Keyword arguments of `Latent`, over the defaults `LATENT_DEFAULTS`
-        (``mark_siren_w0=5``, ``mark_ce_weight=5``, ``class_balanced=False``);
+        (``mark_siren_w0=None``, a tanh mark net; ``mark_ce_weight=5``,
+        ``class_balanced=False``); ``{"mark_siren_w0": 5.0}`` gives the SIREN
+        mark net of the poster model;
         `LATENT_NB68` are the previous ones (weight 20, class-balanced), for
-        reproducing st-analysis nb68 and the workshop paper. ``private_dims`` is
-        not a default, it is specific to a dataset (on the Ntekas data
-        ``{"microbe": 16}`` with ``private_hidden=(32,)``).
+        reproducing st-analysis nb68 and the workshop paper. Two defaults
+        depend on the data and are resolved here (and saved): ``private_dims``
+        is ``{"microbe": 16}`` if the pattern has a block ``"microbe"``, else
+        none; ``recon_channels`` is 9 (reconstruction weight ``9 / F``, see
+        `Latent`) unless ``weights["recon"]`` is given.
     calib_weight : float, optional
         Mass calibration weight of `GroundMarkIntensity`; default 1.0 for
         ``"latent"``, 0 for ``"region"``.
@@ -194,8 +227,8 @@ class Smalti:
         domain: Domain,
         support: Mapping[str, str | Sequence[str]],
         *,
-        hard_core: HardCore | Mapping[str, float] | None = None,
-        intensity: Literal["region", "latent"] = "region",
+        hard_core: HardCore | Mapping[str, float] | Literal["auto"] | None = "auto",
+        intensity: Literal["auto", "region", "latent"] = "auto",
         interaction: Literal["embedding", "linear"] | BasisInteraction = "embedding",
         covariates: Covariates | Callable[[Quadrature, Split], Covariates] | None = None,
         split: Split | Mapping[str, float] | None = None,
@@ -213,8 +246,10 @@ class Smalti:
         seed: int = 0,
         trend_scale_um: float | None = None,
     ) -> None:
+        if intensity == "auto":
+            intensity = "latent" if covariates is not None else "region"
         if intensity not in ("region", "latent"):
-            raise ValueError(f"intensity must be 'region' or 'latent', got {intensity!r}")
+            raise ValueError(f"intensity must be 'auto', 'region' or 'latent', got {intensity!r}")
         if isinstance(interaction, str) and interaction not in ("embedding", "linear"):
             raise ValueError(
                 f"interaction must be 'embedding', 'linear' or a BasisInteraction, "
@@ -268,11 +303,25 @@ class Smalti:
         self.seed = int(seed)
         self.intensity_kind = intensity
         self.spacing_um = float(spacing_um)
-        self.latent_kw = dict(latent_kw or {})
+        self.latent_kw = _thaw(latent_kw or {})  # plain dicts (picklable)
+        if intensity == "latent":  # resolve the pattern-dependent defaults, so save stores them
+            if "private_dims" not in self.latent_kw:
+                has_microbes = "microbe" in pattern.blocks
+                self.latent_kw["private_dims"] = dict(DEFAULT_PRIVATE_DIMS) if has_microbes else {}
+            if "recon_channels" not in self.latent_kw and "recon" not in self.latent_kw.get(
+                "weights", {}
+            ):
+                self.latent_kw["recon_channels"] = float(RECON_CHANNELS)
         self.calib_weight = float(
             calib_weight if calib_weight is not None else (1.0 if intensity == "latent" else 0.0)
         )
 
+        if isinstance(hard_core, str):
+            if hard_core != "auto":
+                raise ValueError(
+                    f"hard_core must be 'auto', None, a mapping or a HardCore, got {hard_core!r}"
+                )
+            hard_core = _auto_hard_core(pattern)
         if isinstance(hard_core, Mapping):
             hard_core = HardCore(hard_core)
         self.hard_core = hard_core
@@ -301,7 +350,7 @@ class Smalti:
                 basis = interaction.basis
             elif not _same_basis(basis, interaction.basis):
                 raise ValueError("the interaction's basis differs from basis")
-        self.basis = RadialBasis.quadratic(120.0, 8) if basis is None else basis
+        self.basis = RadialBasis.quadratic(DEFAULT_R_MAX, 8) if basis is None else basis
         self.saturation = Saturation(3.0, "soft") if saturation == "default" else saturation
         self.interaction_kind = interaction if isinstance(interaction, str) else "object"
 
@@ -398,7 +447,7 @@ class Smalti:
         early_stopping: bool = True,
         weight_decay_latent: float = 0.0,
         log_every: int = 0,
-        **fit_kw,
+        **fit_kw: Any,
     ) -> pd.DataFrame:
         """Fit interaction and intensity jointly, early stopping on ``"val"``.
 
@@ -522,7 +571,7 @@ class Smalti:
     # ------------------------------------------------------------------
     # simulation
 
-    def simulate(self, **kw):
+    def simulate(self, **kw: Any) -> tuple[PointPattern, pd.DataFrame]:
         """`birth_death` of the model; returns ``(pattern, trace)``.
 
         Defaults: ``quad=self.quad``, ``pattern=split.fit`` (vocabulary and
@@ -546,7 +595,7 @@ class Smalti:
         self,
         statistic: Literal["G", "K", "L", "g", "pcf"] = "pcf",
         pairs: Sequence | None = None,
-        n_sim: int = 199,
+        n_sim: int = 39,
         r: np.ndarray | Sequence[float] | None = None,
         *,
         correction: str | None = None,
@@ -557,7 +606,7 @@ class Smalti:
         seed: int = 0,
         n_jobs: int | None = None,
         simulated: Sequence[PointPattern] | None = None,
-        **birth_death_kw,
+        **birth_death_kw: Any,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Envelope of a summary statistic from simulations of the model.
 
@@ -573,10 +622,12 @@ class Smalti:
         pairs : sequence of (type, type)
             Types as ``(block, mark)``, a unique mark or ``"block:<name>"``.
         n_sim : int
-            Number of simulations (ignored with ``simulated``); 199 by default,
-            so that the smallest p of the rank test, ``1 / (n_sim + 1) =
-            0.005``, leaves room for a correction over up to 10 pairs at
-            ``alpha = 0.05`` (`smalti.evaluate.envelope` warns when it does not).
+            Number of simulations (ignored with ``simulated``); 39 by default
+            (smallest p of the rank test ``1 / (n_sim + 1) = 0.025``), enough
+            for one pair at ``alpha = 0.05`` and affordable on a whole section.
+            For a Benjamini-Hochberg correction over many pairs use more:
+            `smalti.evaluate.envelope` warns and names the number needed
+            (199 for 10 pairs at 0.05).
         r : array, optional
             Distances; by default `smalti.evaluate.stats.default_r` per pair.
         correction : str, optional
@@ -693,7 +744,7 @@ class Smalti:
 
         return tl.fields(self, scale=scale)
 
-    def latent_umap(self, **kw):
+    def latent_umap(self, **kw: Any) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
         """UMAP of the latent field at the nodes; see `smalti.tl.latent_umap`.
 
         Raises
@@ -709,7 +760,7 @@ class Smalti:
 
         return tl.latent_umap(self, **kw)
 
-    def latent_clusters(self, **kw):
+    def latent_clusters(self, **kw: Any) -> tuple[np.ndarray, pd.DataFrame]:
         """Clusters of the latent field, numbered along its PC1; see `smalti.tl.latent_clusters`.
 
         Raises
@@ -834,6 +885,11 @@ class Smalti:
         if s["intensity"] == "latent":
             # the defaults of the time of saving, so a file loads as it was fitted
             latent_kw = dict(s.get("latent_defaults", LATENT_NB68)) | dict(latent_kw)
+            # files from before v0.2.0 resolved neither key: no private columns
+            # unless given, and reconstruction weight 1 unless given
+            latent_kw.setdefault("private_dims", {})
+            if "recon" not in latent_kw.get("weights", {}):
+                latent_kw.setdefault("recon_channels", None)
         hc = s["hard_core"]
         basis = RadialBasis(np.array(s["basis"]["centres"]), np.array(s["basis"]["widths"]),
                             s["basis"]["r_max"])  # fmt: skip
@@ -892,7 +948,7 @@ class Smalti:
     # ------------------------------------------------------------------
     # comparison
 
-    def curves(self, r=None) -> pd.DataFrame:
+    def curves(self, r: np.ndarray | Sequence[float] | None = None) -> pd.DataFrame:
         """``phi(r)`` of every type pair, from ``sm.hard_core`` on; see `smalti.compare.curves`."""
         from smalti import compare
 
@@ -1025,7 +1081,8 @@ class _SmaltiPlots:
 
 def _same_basis(a: RadialBasis, b: RadialBasis) -> bool:
     return (
-        a.r_max == b.r_max
+        type(a) is type(b)
+        and a.r_max == b.r_max
         and np.array_equal(a.centres, b.centres)
         and np.array_equal(a.widths, b.widths)
     )
@@ -1076,6 +1133,43 @@ def _pattern_from(d: dict) -> PointPattern:
         None if d["point_id"] is None else _array_from(d["point_id"]),
         d["name"],
     )
+
+
+def _auto_hard_core(pattern: PointPattern) -> HardCore | None:
+    """``hard_core="auto"``: `DEFAULT_HARD_CORE_UM` for block ``"cell"``, at most the
+    smallest observed distance of two cells rounded down to 0.1 µm (and below it)."""
+    if "cell" not in pattern.blocks:
+        return None
+    if not (pattern.point_block == pattern.blocks.index("cell")).any():
+        return None
+    d_min = pattern.min_distance("cell")
+    r0 = DEFAULT_HARD_CORE_UM
+    if d_min <= r0:
+        r0 = math.floor(d_min * 10.0) / 10.0
+        if r0 >= d_min:  # d_min on the 0.1 µm grid: stay below it
+            r0 = round(r0 - 0.1, 1)
+        if r0 <= 0:
+            warnings.warn(
+                f"hard_core='auto': two cells lie {d_min:.4g} µm apart, so no hard core "
+                "is used; pass hard_core explicitly to set one",
+                UserWarning,
+                stacklevel=3,
+            )
+            return None
+        warnings.warn(
+            f"hard_core='auto': the hard core of the cells is {r0:g} µm instead of "
+            f"{DEFAULT_HARD_CORE_UM:g} µm, since two cells lie {d_min:.4g} µm apart",
+            UserWarning,
+            stacklevel=3,
+        )
+    return HardCore({"cell": r0})
+
+
+def _thaw(x):
+    """Mappings (also read-only ones) as dicts, recursively."""
+    if isinstance(x, Mapping):
+        return {k: _thaw(v) for k, v in x.items()}
+    return x
 
 
 def _plain(x):

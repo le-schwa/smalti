@@ -182,7 +182,8 @@ def quadrature(
     --------
     >>> support = {"cell": "tissue", "microbe": ["tissue", "lumen"]}
     >>> quad = quadrature(domain, pattern, support, spacing_um=20.0)
-    >>> quad.type_support(pattern)  # (M, T) bool
+    >>> quad.type_support(pattern).dtype  # (M, T) bool
+    dtype('bool')
     """
     spacing_um = float(spacing_um)
     if not (math.isfinite(spacing_um) and spacing_um > 0):

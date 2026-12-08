@@ -27,15 +27,22 @@ CATEGORICAL = [
 ]
 #: everything not coloured
 OTHER = "#c8c8c8"
+#: primary text colour
 TEXT = "#191919"
+#: secondary text colour (labels, notes)
 TEXT_2 = "#666666"
+#: colour of axis lines and ticks
 AXIS = "#c8c8c8"
+#: colour of grid lines
 GRID = "#ececec"
-LINE_WIDTH = 1.5  # points; 2 px at 96 dpi
-POINT_SIZE = 2.0  # scatter marker area in points^2
+#: line width in points (2 px at 96 dpi)
+LINE_WIDTH = 1.5
+#: scatter marker area in points^2
+POINT_SIZE = 2.0
 _LIGHT_DOMAIN = 0.55  # mix with white, `domain`
 _LIGHT_UNDER = 0.85  # mix with white, the domain under `pattern`
 
+#: a type as ``(block, mark)``
 Type = tuple[str, str]
 
 

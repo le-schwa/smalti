@@ -259,4 +259,4 @@ def test_smalti_envelope_options(fitted):
 
     from smalti import Smalti
 
-    assert inspect.signature(Smalti.envelope).parameters["n_sim"].default == 199
+    assert inspect.signature(Smalti.envelope).parameters["n_sim"].default == 39

@@ -267,3 +267,16 @@ def test_points_near_a_boundary_read_their_own_region_only():
     new = gm._smoother
     got = new.read(new.smooth(nodes), inp["trend_cell"], inp["trend_w"], inp["region"])[:, c]
     torch.testing.assert_close(got, raw[:, c], rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("scale", [5.0, 12.5, 40.0])
+def test_fft_convolution_equals_the_direct_reference(scale):
+    from smalti.model.smoothing import TrendSmoother
+
+    pp = _pattern()
+    quad = quadrature(_domain(), pp, SUPPORT, spacing_um=SPACING)
+    allowed = np.ones((len(quad.xy), len(VOCAB)), dtype=bool)
+    sm = TrendSmoother(quad, scale, allowed)
+    x = torch.as_tensor(np.random.default_rng(0).normal(size=(3, *sm.shape)))
+    np.testing.assert_allclose(sm._convolve(x).numpy(), sm._convolve_direct(x).numpy(),
+                               rtol=0, atol=1e-10)  # fmt: skip

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -64,7 +65,7 @@ def _z_names(term) -> list[str]:
     return names
 
 
-def fields(sm, *, scale: str = "fit") -> pd.DataFrame:
+def fields(sm: Any, *, scale: str = "fit") -> pd.DataFrame:
     r"""The fitted trend at every quadrature node.
 
     Only the first-order intensity ``lambda_c(u)`` (the trend: region levels
@@ -174,14 +175,14 @@ def _z(obj) -> tuple[np.ndarray, pd.DataFrame]:
 
 
 def latent_umap(
-    sm_or_fields,
+    sm_or_fields: Any,
     *,
     n_neighbors: int = 30,
     min_dist: float = 0.1,
     seed: int = 0,
     subsample: int | None = None,
     n_jobs: int = 1,
-):
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """UMAP of the latent field at the nodes, as in the workshop paper.
 
     On all dimensions of ``z`` (shared and private), ``n_components=2``,
@@ -256,13 +257,13 @@ def _pc1(z: np.ndarray) -> np.ndarray:
 
 
 def latent_clusters(
-    sm_or_fields,
+    sm_or_fields: Any,
     *,
     k: int = 8,
     on: str = "umap",
-    embedding=None,
+    embedding: np.ndarray | None = None,
     seed: int = 0,
-):
+) -> tuple[np.ndarray, pd.DataFrame]:
     """Clusters of the latent field at the nodes, numbered along its PC1.
 
     ``on="umap"`` (default, as in the paper): k-means (``n_init=10``,
@@ -352,7 +353,7 @@ def cluster_agreement(a: Sequence[int], b: Sequence[int]) -> float:
 
     Examples
     --------
-    >>> smalti.tl.cluster_agreement(labels_umap, labels_gmm)
+    >>> score = smalti.tl.cluster_agreement(labels_umap, labels_gmm)
     """
     a, b = np.asarray(a), np.asarray(b)
     if a.shape != b.shape:
