@@ -52,7 +52,9 @@ OUT = HERE / "out" / "nodens"
 FITS = OUT / "fits"
 SEEDS = (0, 1, 2)
 CONFIGS = ("D", "N", "R")
-LATENT_KW = {"private_dims": {"microbe": 16}, "private_hidden": (32,)}
+LATENT_KW = {"mark_siren_w0": 5.0,  # SIREN mark net, the default before 0.2.0
+             "private_dims": {"microbe": 16}, "private_hidden": (32,),
+             "recon_channels": None}  # reconstruction weight 1, as in smalti 0.1  # fmt: skip
 WINDOWS = {"1-5": (1.0, 5.0), "1-2": (1.0, 2.0), "2-5": (2.0, 5.0)}
 PAIR = ("Mesothelial cells", "TA cells")
 N_SIM = 39
@@ -65,7 +67,11 @@ def build(config: str, seed: int):
     from smalti import Smalti
 
     pp, domain, split = load_data()
-    kw = {"hard_core": {"cell": 8.4}, "split": split, "seed": seed}
+    from smalti.model import RadialBasis
+
+    # the basis of smalti 0.1 (R = 120 µm), with which the results were made
+    kw = {"hard_core": {"cell": 8.4}, "split": split, "seed": seed,
+          "basis": RadialBasis.quadratic(120.0, 8)}  # fmt: skip
     if config in ("D", "N"):
         cov = partial(latent_covariates.covariates, with_density=config == "D")
         kw |= {"intensity": "latent", "covariates": cov, "latent_kw": LATENT_KW}

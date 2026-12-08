@@ -219,7 +219,8 @@ def _profile(seed: int, kind: str, strengths: dict, opts: dict) -> np.ndarray:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         sm = Smalti(sim, T.domain, support=T.SUPPORT, hard_core={"cell": T.R0},
-                    interaction=kind, **strengths)  # fmt: skip
+                    interaction=kind, basis=T.basis,  # the basis of the truth
+                    **strengths)  # fmt: skip
     sm.fit(**opts)
     err = np.abs(sm.model.interaction.profile(R_ALL) - T.make_truth().profile(R_ALL))
     idx = {m: i for i, m in enumerate(T.MARKS)}
@@ -291,7 +292,8 @@ def plot_curves(best: pd.DataFrame, kind: str, variants: list[str], name: str, t
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             sm = Smalti(sim, T.domain, support=T.SUPPORT, hard_core={"cell": T.R0},
-                        interaction=kind, **st)  # fmt: skip
+                        interaction=kind, basis=T.basis,  # the basis of the truth
+                        **st)  # fmt: skip
         sm.fit(**ES.get(v, {"early_stopping": False}))
         models[LABELS[v].split("  ")[1] + (f" ({fmt_strengths(st)})" if st else "")] = sm
     fig = pl.compare_interaction(models, T.PAIRS, ncols=5, hard_core=T.HARD_CORE)

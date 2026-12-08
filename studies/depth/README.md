@@ -1,5 +1,40 @@
 # Latent field without depth as input
 
+## Summary
+
+- **Question.** Does the latent field order the tissue by lumen depth only because depth is
+  an encoder input?
+- **Result.** Yes: the cross-validated R^2 of depth on the latent means is 0.97 with depth
+  as input and 0.29 without; the interactions hardly change (Spearman 0.94 short window,
+  0.86 long).
+- **Design decision.** No depth channel in the encoder.
+
+## Details
+
+### Question
+
+Does the latent field order the tissue by lumen depth only because depth is an encoder
+input?
+
+### Result
+
+Yes. Cross-validated R^2 of depth on the latent means (Ridge) is 0.97 with depth as input
+and 0.29 without it. That is no more than the expression PCs give (0.23) and less than the
+local cell-type composition (0.38) (`out/r2_summary.csv`). The interactions hardly change:
+Spearman of `I_rel` between the two models is 0.94 in the short window and 0.86 in the long
+one (`out/spearman.csv`). Val PNLL is 10.411 without depth and 10.399 with it
+(`out/summary.csv`).
+
+### Design decision
+
+No depth channel in the encoder. The final model (`studies/genes`) reads gene expression
+only.
+
+The results were made before the v0.2.0 defaults. `run.py` sets R = 90 µm and
+`"recon_channels": None` explicitly, so rerunning reproduces them.
+
+### Study
+
 Reviewer question: the signed lumen depth is an input of the latent encoder, so a
 latent field ordered by depth is no surprise. Does the field `z` still map depth
 when the encoder does not see it, and does the model add anything beyond the

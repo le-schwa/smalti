@@ -40,7 +40,9 @@ SCALES_FITS = ROOT / "studies" / "scales" / "out" / "fits"
 SEEDS = (0, 1, 2)
 R_MAX = 90.0
 DEPTH = "depth_t"
-LATENT_KW = {"private_dims": {"microbe": 16}, "private_hidden": (32,)}
+LATENT_KW = {"mark_siren_w0": 5.0,  # SIREN mark net, the default before 0.2.0
+             "private_dims": {"microbe": 16}, "private_hidden": (32,),
+             "recon_channels": None}  # reconstruction weight 1, as in smalti 0.1  # fmt: skip
 HARD_CORE = {"cell": 8.4}
 
 

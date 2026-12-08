@@ -61,6 +61,8 @@ MIN_FIT = 50
 REF, TUM = RC.SECTIONS
 TAG = ""
 SEEDS = RC.SEEDS
+#: outputs of the tanh fits (TUMOUR_TANH=1) get their own names
+SUFFIX = "_tanh" if RC.TANH else ""
 
 
 def sizes(gsm: str) -> dict:
@@ -126,11 +128,11 @@ def interactions() -> None:
     ok = np.array([enough(ba, ma) and enough(bb, mb) for ba, ma, bb, mb in
                    zip(diff.block_a, diff.mark_a, diff.block_b, diff.mark_b)])  # fmt: skip
     diff["compared"] = ok
-    diff.to_csv(OUT / f"difference_common{TAG}.csv", index=False)
+    diff.to_csv(OUT / f"difference_common{TAG}{SUFFIX}.csv", index=False)
     sub = diff[ok].reset_index(drop=True)
     sub.attrs = dict(diff.attrs)
     summ = compare.difference_summary(sub)
-    summ.to_csv(OUT / f"difference_common{TAG}_summary.csv")
+    summ.to_csv(OUT / f"difference_common{TAG}{SUFFIX}_summary.csv")
     few = sorted({m for (b, m), n in counts[REF].items() if n < MIN_FIT}
                  | {m for (b, m), n in counts[TUM].items() if n < MIN_FIT})  # fmt: skip
     pd.set_option("display.width", 220)
@@ -152,7 +154,7 @@ def interactions() -> None:
     style_blocks(ax)
     for loc in ("left", "center", "right"):  # no heading (interaction_heatmap writes one)
         ax.set_title("", loc=loc)
-    ax.figure.savefig(OUT / f"difference_heatmap_common{TAG}.png", dpi=170, bbox_inches="tight")
+    ax.figure.savefig(OUT / f"difference_heatmap_common{TAG}{SUFFIX}.png", dpi=170, bbox_inches="tight")
     plt.close(ax.figure)
 
 

@@ -1,25 +1,18 @@
-"""Final gene input with a wider lumen kernel, sd 800 µm (``_final_l800``).
+"""The gene input of the final model on the reference section (``_final_l800``).
 
-As ``build_final.py`` in every respect except the lumen kernel: sd 800 µm
-instead of 300 µm. Original description:
+`smalti.pp.expression_field` with the Ntekas settings of
+``examples/ntekas/genes.py`` on the fit cells of the reference split: the
+generic artefact filter, vault RNAs, miRNAs, the 9 lumen-capture genes and the
+10 long genes removed; the genes expressed in at least 5 % of the fit cells
+(114); type-corrected log expression; Gaussian kernel means without a cut-off,
+sd 150 µm at the tissue nodes and 800 µm at the lumen nodes; every gene
+standardised per region.
 
-
-1. Genes: the filter of versions 3 and 4 (mitochondrial, rRNA including 5S,
-   snoRNAs, pseudogenes ``GM<n>`` and ``*-PS<n>``, vault RNAs, miRNAs, the 9
-   lumen-capture genes and the 10 long genes of the lumen check), then all
-   genes expressed in at least 5 % of the fit cells (114); no further
-   selection.
-2. Per fit cell ``x_ig = log(1 + 1e4 count_ig / total_i)`` and the
-   type-corrected ``r_ig = x_ig - mean_{fit cells of type c_i} x_g``.
-3. At every node the same computation, ``X_g(u) = sum_i K(u - x_i) r_ig /
-   sum_i K(u - x_i)`` over all fit cells (all are tissue cells), a Gaussian
-   kernel without a cut-off: sd 150 µm at the tissue nodes, 300 µm at the
-   lumen nodes. No lumen bins, no constant, no neighbourhood correction.
-4. Input: the 114 gene channels, every gene standardised separately per
-   region (mean 0, sd 1). No further channels.
-
-Outputs ``out/covariates_genes_final.npz`` (format of the earlier covariate
-files), ``out/aux_final.npz`` and ``out/build_summary_final.json``.
+The poster's input was built by the original script, now
+``studies/archive/genes_versions/build_final_l800.py``; this one gives the same
+values bit for bit. If ``out/covariates_genes_final_l800.npz`` exists, it is
+compared with the rebuilt input and not overwritten; otherwise it is written,
+with ``out/build_summary_final_l800.json``.
 
     caffeinate -i uv run python studies/genes/build_final_l800.py
 """
@@ -29,71 +22,46 @@ from __future__ import annotations
 import json
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import build as B
-import build_v2 as B2
-import build_v3 as B3
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "examples" / "ntekas"))
 
-OUT = B.OUT
-SIGMA_TISSUE = 150.0
-SIGMA_LUMEN = 800.0
+OUT = HERE / "out"
+CELL_HOST = ROOT.parent / "st-analysis" / "data" / "processed" / "GSM8516368_cell_host.h5ad"
 
 
 def main() -> None:
-    t0 = time.perf_counter()
-    with np.load(B.REFERENCE) as z:
-        xy_nodes = z["xy"]
-    adata, rows, cell_xy, types, domain = B.fit_cells()
-    names = pd.Index(adata.var_names)
-    removed = B.artefact_genes(names)
-    for k, pat in B2.EXTRA_ARTEFACTS.items():
-        removed[k] = list(names[names.str.contains(pat, regex=True)])
-    removed["long (lumen check v1)"] = [g for g in B2.LONG_GENES if g in names]
-    drop = set().union(*removed.values())
-    keep = np.array([g not in drop for g in names])
-    sub = adata[rows][:, keep]
-    counts = sub.X.tocsc()
-    total = np.asarray(counts.sum(axis=1)).ravel()
-    expressed = np.asarray((counts > 0).mean(axis=0)).ravel() >= B2.MIN_SHARE
-    genes = list(np.asarray(sub.var_names)[expressed])
-    c = counts[:, expressed].toarray().astype(np.float64)
-    del adata, sub, counts
-    x = np.log1p(1e4 * c / total[:, None])
-    r = x - pd.DataFrame(x).groupby(types).transform("mean").to_numpy()
+    import anndata
+    from evaluate import SUPPORT, load_data
+    from genes import gene_input
 
-    code = {v: k for k, v in domain.names.items()}
-    lab = domain.label_at(xy_nodes)
-    tissue, lumen = lab == code["tissue"], lab == code["lumen"]
-    num_t, den_t = B3.kernel_mean(xy_nodes[tissue], cell_xy, r, SIGMA_TISSUE)
-    num_l, den_l = B3.kernel_mean(xy_nodes[lumen], cell_xy, r, SIGMA_LUMEN)
-    if (den_t <= 0).any() or (den_l <= 0).any():
-        raise ValueError("a node has zero kernel weight (underflow)")
-    xt, xl = num_t / den_t[:, None], num_l / den_l[:, None]
-    values = np.zeros((len(xy_nodes), len(genes)))
-    values[tissue] = B3.std(xt)
-    values[lumen] = B3.std(xl)
-    if not np.isfinite(values).all():
-        raise ValueError("non-finite values")
+    from smalti.model import quadrature
+
+    t0 = time.perf_counter()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, domain, split = load_data()
+    quad = quadrature(domain, split.fit, SUPPORT, spacing_um=20.0)
+    cov, info = gene_input(anndata.read_h5ad(CELL_HOST), quad, domain, split.fit, return_info=True)
     path = OUT / "covariates_genes_final_l800.npz"
     if path.exists():
-        raise FileExistsError(f"{path} exists; not overwritten")
-    np.savez(path, values=values, names=np.array([f"g:{g}" for g in genes]), xy=xy_nodes)
-    np.savez(OUT / "aux_final_l800.npz", tissue=tissue, lumen=lumen, x_tissue=xt, x_lumen=xl,
-             weight_tissue=den_t, weight_lumen=den_l, genes=np.array(genes))  # fmt: skip
-    summary = {"genes": genes, "n_genes": len(genes), "removed": {k: len(v) for k, v in removed.items()},
-               "n_tissue_nodes": int(tissue.sum()), "n_lumen_nodes": int(lumen.sum()),
-               "min_kernel_weight_tissue": float(den_t.min()),
-               "min_kernel_weight_lumen": float(den_l.min())}  # fmt: skip
-    (OUT / "build_summary_final_l800.json").write_text(json.dumps(summary, indent=1))
-    print(f"{len(genes)} genes, {int(tissue.sum())} tissue and {int(lumen.sum())} lumen nodes; "
-          f"smallest kernel weight: tissue {den_t.min():.3g}, lumen {den_l.min():.3g}; "
-          f"{time.perf_counter() - t0:.0f} s")  # fmt: skip
+        with np.load(path) as z:
+            same = (np.array_equal(z["xy"], quad.xy) and list(z["names"]) == list(cov.names)
+                    and np.array_equal(z["values"], cov.values))  # fmt: skip
+        print(f"{path.name} exists, not overwritten; rebuilt input identical: {same}")
+    else:
+        OUT.mkdir(parents=True, exist_ok=True)
+        np.savez(path, values=cov.values, names=np.array(cov.names), xy=quad.xy)
+        summary = {"genes": info["genes"], "n_genes": len(info["genes"]),
+                   "removed": {k: len(v) for k, v in info["removed"].items()},
+                   "n_nodes": info["n_nodes"], "min_kernel_weight": info["min_weight"]}  # fmt: skip
+        (OUT / "build_summary_final_l800.json").write_text(json.dumps(summary, indent=1))
+    print(f"{len(info['genes'])} genes, nodes {info['n_nodes']}; {time.perf_counter() - t0:.0f} s")
 
 
 if __name__ == "__main__":

@@ -2,23 +2,38 @@
 
 The reference GSM8516368 and the tumour section E514 (GSM9456848), each with
 the points of ``out/points_common_<gsm>.parquet`` (cells of the export, microbes
-with the common vocabulary and stratified thinning), and the final gene-input
-model of ``run.py`` (genes of the section's own fit cells, kernel means 150 µm
-in the tissue and 800 µm in the lumen, Latent, R = 90 µm, no trend smoothing,
-reconstruction weight ``9 / F``). Hard core for cells: 8.4 µm in the reference
-(as before), 7.6 µm in E514 (two cells lie 7.66 µm apart). Seeds 0, 1, 2 per
-section; 3 processes with ``SMALTI_THREADS = cores // 3``. The gene input is
-cached per section in ``out/covariates_common_<gsm>.npz``.
+with the common vocabulary and stratified thinning), and the final model:
+the gene input of `smalti.pp.expression_field` with the Ntekas settings of
+``examples/ntekas/genes.py`` (genes of the section's own fit cells, kernel sd
+150 µm in the tissue and 800 µm in the lumen) and
+smalti's default model (Latent, R = 90 µm, no trend smoothing, reconstruction
+weight ``9 / F``). Hard core for cells: 8.4 µm in the reference (as before),
+7.6 µm in E514 (two cells lie 7.66 µm apart; ``hard_core="auto"`` gives the
+same) and 7.6 µm in G511, set explicitly so that the workshop pair has one rule
+(``"auto"`` would give 8.3 µm there, two G511 cells lie 8.38 µm apart). Seeds 0, 1, 2
+per section; 3 processes with ``SMALTI_THREADS = cores // 3``. The gene input is
+cached per section in ``out/covariates_common<tag>_<gsm>.npz``.
 
     caffeinate -i uv run python studies/tumour/run_common.py --jobs 3
     caffeinate -i uv run python studies/tumour/run_common.py --jobs 3 --sections GSM9247063 GSM9456848 \
         --tag _g511 --seeds 5
+
+``TUMOUR_LUMEN_SD=<µm>`` sets the lumen kernel of the gene input (default 800 µm)
+for control fits; fits and the cached gene input then get the suffix ``_L<µm>``.
+
+With ``--tanh`` (or ``TUMOUR_TANH=1`` in the environment, which the plot scripts
+set before importing this module) the mark net is smalti's default tanh instead
+of the SIREN (``mark_siren_w0=5``) of the poster fits, and the fits go to
+``out/fits_common_tanh/``:
+
+    caffeinate -i uv run python studies/tumour/run_common.py --jobs 3 --sections GSM9247063 GSM9456848 \
+        --tag _g511 --seeds 5 --tanh
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import json
 import os
 import resource
 import sys
@@ -33,21 +48,20 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(ROOT / "studies" / "genes"))
+sys.path.insert(0, str(ROOT / "examples" / "ntekas"))
 
-
-def _module(name: str, file: Path):
-    spec = importlib.util.spec_from_file_location(name, file)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-T = _module("tumour_run", HERE / "run.py")  # studies/genes has a run.py as well
-
-OUT = T.OUT
-FITS = OUT / "fits_common"
+OUT = HERE / "out"
+#: tanh mark net (smalti's default) instead of the SIREN of the poster fits
+TANH = os.environ.get("TUMOUR_TANH") == "1"
+#: lumen kernel sd of the gene input in µm (control fits); unset: the 800 µm of genes.REGION_SD
+LUMEN_SD = os.environ.get("TUMOUR_LUMEN_SD")
+_LSUFFIX = f"_L{int(float(LUMEN_SD))}" if LUMEN_SD else ""
+FITS = OUT / (("fits_common_tanh" if TANH else "fits_common") + _LSUFFIX)
+LATENT_KW = {} if TANH else {"mark_siren_w0": 5.0}  # SIREN, as the poster fits
+DATA = ROOT / "data" / "ntekas"
+PROCESSED = ROOT.parent / "st-analysis" / "data" / "processed"
+SUPPORT = {"cell": "tissue", "microbe": ["tissue", "lumen"]}
+FRACS = {"fit": 0.5, "val": 0.2, "test": 0.3}
 SECTIONS = ("GSM8516368", "GSM9456848")
 LABEL = {"GSM8516368": "reference", "GSM9456848": "E514"}
 #: G511: 7.6 µm as E514 (two G511 cells lie 8.38 µm apart), so the workshop pair has one rule
@@ -56,8 +70,6 @@ SEEDS = (0, 1, 2)
 
 
 def load_data(gsm: str, tag: str = ""):
-    import json
-
     from smalti import Domain, PointPattern
     from smalti.pp import Split
 
@@ -65,39 +77,34 @@ def load_data(gsm: str, tag: str = ""):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         pp = PointPattern.from_dataframe(df, "x_um", "y_um", "mark", block="block", name=gsm)
-    with np.load(T.DATA / f"{gsm}_domain.npz") as z:
+    with np.load(DATA / f"{gsm}_domain.npz") as z:
         domain = Domain.from_labels(z["labels"], px_um=float(z["px_um"]), origin=tuple(z["origin"]),
                                     names={int(k): v for k, v in json.loads(str(z["names"])).items()},
                                     name=gsm)  # fmt: skip
-    split = Split(pp, df.part_ref.map({s: k for k, s in enumerate(T.FRACS)}).to_numpy(),
-                  tuple(T.FRACS), T.FRACS, seed=None)  # fmt: skip
+    split = Split(pp, df.part_ref.map({s: k for k, s in enumerate(FRACS)}).to_numpy(),
+                  tuple(FRACS), FRACS, seed=None)  # fmt: skip
     return pp, domain, split
 
 
 def covariates(quad, split, gsm: str, tag: str = ""):
-    """The final gene input of ``run.py`` for section ``gsm``, cached per quadrature."""
-    import build_v3 as B3
+    """The gene input of section ``gsm`` (`smalti.pp.expression_field`), cached per quadrature."""
+    import anndata
+    import genes
+    from genes import gene_input
 
     from smalti.pp import Covariates
 
-    cache = OUT / f"covariates_common{tag}_{gsm}.npz"
+    if LUMEN_SD:
+        genes.REGION_SD = dict(genes.REGION_SD) | {"lumen": float(LUMEN_SD)}
+    cache = OUT / f"covariates_common{tag}{_LSUFFIX}_{gsm}.npz"
     if cache.exists():
         with np.load(cache) as z:
             if np.array_equal(z["xy"], quad.xy):
                 return Covariates(z["values"], tuple(str(n) for n in z["names"]), quad)
-    genes, r, cell_xy = T.build_input(quad, split, gsm)
     _, dom, _ = load_data(gsm, tag)
-    code = {v: k for k, v in dom.names.items()}
-    lab = dom.label_at(quad.xy)
-    tissue, lumen = lab == code["tissue"], lab == code["lumen"]
-    num_t, den_t = B3.kernel_mean(quad.xy[tissue], cell_xy, r, T.SIGMA_TISSUE)
-    num_l, den_l = B3.kernel_mean(quad.xy[lumen], cell_xy, r, T.SIGMA_LUMEN)
-    values = np.zeros((len(quad.xy), len(genes)))
-    values[tissue] = B3.std(num_t / den_t[:, None])
-    values[lumen] = B3.std(num_l / den_l[:, None])
-    names = [f"g:{g}" for g in genes]
-    np.savez(cache, values=values, names=np.array(names), xy=quad.xy)
-    return Covariates(values, tuple(names), quad)
+    cov = gene_input(anndata.read_h5ad(PROCESSED / f"{gsm}_cell_host.h5ad"), quad, dom, split.fit)
+    np.savez(cache, values=cov.values, names=np.array(cov.names), xy=quad.xy)
+    return cov
 
 
 def path(gsm: str, seed: int, tag: str = "") -> Path:
@@ -105,18 +112,16 @@ def path(gsm: str, seed: int, tag: str = "") -> Path:
 
 
 def build(gsm: str, seed: int, n_channels: int | None = None, tag: str = ""):
+    """The model of section ``gsm``; ``n_channels`` is not needed any more (`Latent`
+    resolves the reconstruction weight ``9 / F``) and only kept for the callers."""
     from smalti import Smalti
-    from smalti.model import RadialBasis
 
     pp, dom, split = load_data(gsm, tag)
-    kw = {"private_dims": {"microbe": 16}, "private_hidden": (32,)}
-    if n_channels is not None:
-        kw["weights"] = {"recon": T.BASE_CHANNELS / n_channels}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return Smalti(pp, dom, T.SUPPORT, intensity="latent", covariates=partial(covariates, gsm=gsm, tag=tag),
-                      latent_kw=kw, hard_core=HARD_CORE[gsm], split=split, seed=seed,
-                      basis=RadialBasis.quadratic(T.R_MAX, 8), trend_scale_um=None)  # fmt: skip
+        return Smalti(pp, dom, SUPPORT, covariates=partial(covariates, gsm=gsm, tag=tag),
+                      hard_core=HARD_CORE[gsm], split=split, seed=seed,
+                      latent_kw=LATENT_KW)  # fmt: skip
 
 
 def fit_one(gsm: str, seed: int, n_channels: int, tag: str = "") -> dict:
@@ -147,7 +152,11 @@ def main() -> None:
     ap.add_argument("--sections", nargs=2, default=list(SECTIONS))
     ap.add_argument("--tag", default="")
     ap.add_argument("--seeds", type=int, default=len(SEEDS))
+    ap.add_argument("--tanh", action="store_true", help="tanh mark net, out/fits_common_tanh/")
     args = ap.parse_args()
+    if args.tanh and not TANH:  # re-import with the setting (also for the worker processes)
+        os.environ["TUMOUR_TANH"] = "1"
+        os.execv(sys.executable, [sys.executable, *sys.argv])
     sections, tag, seeds = tuple(args.sections), args.tag, tuple(range(args.seeds))
     from smalti import threads_per_process
 
@@ -170,7 +179,8 @@ def main() -> None:
             print(f"  {r['section']} seed {r['seed']}: {r['seconds']:.0f} s, peak "
                   f"{r['peak_rss_gb']:.1f} GB, best epoch {r['best_epoch']}", flush=True)  # fmt: skip
     if rows:
-        pd.DataFrame(rows).to_csv(OUT / f"fit_times_common{tag}.csv", index=False)
+        pd.DataFrame(rows).to_csv(OUT / f"fit_times_common{tag}{'_tanh' if TANH else ''}.csv",
+                                 index=False)
 
 
 if __name__ == "__main__":

@@ -162,7 +162,8 @@ def fit_one(scenario: str, L, real: int, kind: str, ell, r_max: float) -> dict:
         warnings.simplefilter("ignore")
         if kind == "latent":
             sm = Smalti(pp, T.domain, T.SUPPORT, intensity="latent",
-                        covariates=covariates_for(expr), **kw)  # fmt: skip
+                        covariates=covariates_for(expr), **kw,
+                        latent_kw={"mark_siren_w0": 5.0, "private_dims": {}, "recon_channels": None})  # smalti 0.1  # fmt: skip
         else:
             sm = Smalti(pp, T.domain, T.SUPPORT, **kw)
         if kind == "oracle":

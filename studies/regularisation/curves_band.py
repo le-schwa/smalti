@@ -54,7 +54,8 @@ def _curves(seed: int, kind: str, variant: str) -> np.ndarray:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         sm = Smalti(sim, T.domain, support=T.SUPPORT, hard_core={"cell": T.R0},
-                    interaction=kind, **strengths)  # fmt: skip
+                    interaction=kind, basis=T.basis,  # the basis of the truth
+                    **strengths)  # fmt: skip
     sm.fit(**opts)
     return sm.model.interaction.profile(R_ALL)
 

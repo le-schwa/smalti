@@ -170,7 +170,8 @@ def fit_one(seed: int, kind: str, variant: str, strengths: dict, opts: dict) -> 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # quality warnings of the small pattern
         sm = Smalti(sim, T.domain, support=T.SUPPORT, hard_core={"cell": T.R0},
-                    interaction=kind, **strengths)  # fmt: skip
+                    interaction=kind, basis=T.basis,  # the basis of the truth
+                    **strengths)  # fmt: skip
     trace = sm.fit(**opts)
     seconds = time.perf_counter() - t0
 

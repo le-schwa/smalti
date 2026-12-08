@@ -54,7 +54,8 @@ SEEDS = (0, 1, 2)
 #: the previous Smalti latent defaults (the study ran before the defaults changed
 #: to its own variant A5); explicit so that the configurations stay as they were
 LATENT_KW = {"mark_siren_w0": 5.0, "mark_ce_weight": 20.0, "class_balanced": True,
-             "private_dims": {"microbe": 16}, "private_hidden": (32,)}  # fmt: skip
+             "private_dims": {"microbe": 16}, "private_hidden": (32,),
+             "recon_channels": None}  # reconstruction weight 1, as in smalti 0.1  # fmt: skip
 
 #: config -> (intensity, extra latent_kw, weight_decay_latent)
 STAGE_A = {
@@ -89,7 +90,11 @@ def build(intensity: str, latent_kw: dict, seed: int):
     from smalti import Smalti
 
     pp, domain, split = load_data()
-    kw = {"hard_core": {"cell": 8.4}, "split": split, "seed": seed}
+    from smalti.model import RadialBasis
+
+    # the basis of smalti 0.1 (R = 120 µm), with which the results were made
+    kw = {"hard_core": {"cell": 8.4}, "split": split, "seed": seed,
+          "basis": RadialBasis.quadratic(120.0, 8)}  # fmt: skip
     if intensity == "latent":
         kw |= {"intensity": "latent", "covariates": covariates,
                "latent_kw": LATENT_KW | latent_kw}  # fmt: skip

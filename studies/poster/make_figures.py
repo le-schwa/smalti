@@ -107,8 +107,16 @@ def cell_radii() -> dict:
     return {str(k): float(v) for k, v in r.items()}
 
 
-def scale_bar(ax, x0: float, y0: float, span: float, label: str = "500 µm",
-              y_up: bool = False, fontsize: float = FONT, lw: float = 4) -> None:
+def scale_bar(
+    ax,
+    x0: float,
+    y0: float,
+    span: float,
+    label: str = "500 µm",
+    y_up: bool = False,
+    fontsize: float = FONT,
+    lw: float = 4,
+) -> None:
     """500 µm bar with its label above it (``y_up``: the y axis points up)."""
     ax.plot([x0, x0 + 500], [y0, y0], color="black", lw=lw, solid_capstyle="butt")
     dy = 0.02 * span if y_up else -0.02 * span
@@ -270,8 +278,14 @@ def section5() -> None:
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
     axes[0].set_ylabel(r"$\varphi$", labelpad=8)
-    axes[2].legend(frameon=False, loc="upper right", bbox_to_anchor=(1.04, 1.0), fontsize=14,
-                   handlelength=1.0, handletextpad=0.5)  # the only free corner
+    axes[2].legend(
+        frameon=False,
+        loc="upper right",
+        bbox_to_anchor=(1.04, 1.0),
+        fontsize=14,
+        handlelength=1.0,
+        handletextpad=0.5,
+    )  # the only free corner
     fig.supxlabel(r"$r\,/\,(\rho_a + \rho_b)$", fontsize=17)
     save(fig, "s5_curves")
 
@@ -350,8 +364,15 @@ def section6(sm) -> None:
                              else (F3.MICROBE_PALETTE, 1.6))  # fmt: skip
             ax.imshow(back, extent=extent, interpolation="nearest", zorder=0)
             order = np.random.default_rng(0).permutation(int(on.sum()))
-            ax.scatter(p.xy[on][order, 0], p.xy[on][order, 1], s=size, linewidths=0,
-                       c=[palette[t] for t in mark[on][order]], rasterized=True, zorder=1)
+            ax.scatter(
+                p.xy[on][order, 0],
+                p.xy[on][order, 1],
+                s=size,
+                linewidths=0,
+                c=[palette[t] for t in mark[on][order]],
+                rasterized=True,
+                zorder=1,
+            )
             ax.set_xlim(lo[0] - pad, hi[0] + pad)
             ax.set_ylim(hi[1] + 4 * pad, lo[1] - pad)
             scale_bar(ax, lo[0] + 0.06 * span, hi[1] + 3 * pad, span, fontsize=17, lw=3)

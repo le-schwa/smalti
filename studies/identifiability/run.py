@@ -216,9 +216,11 @@ def depth_covariate(quad, split):
 def build(config: str, pp, real: int, L: float | None):
     """The `Smalti` of one configuration on one pattern (not fitted)."""
     from smalti import Smalti
-    from smalti.model import GibbsModel, GroundMarkIntensity
+    from smalti.model import GibbsModel, GroundMarkIntensity, RadialBasis
 
-    kw = {"hard_core": {"cell": T.R0}, "interaction": "embedding", "seed": real}
+    # the basis of smalti 0.1 (R = 120 µm), with which the results were made
+    kw = {"hard_core": {"cell": T.R0}, "interaction": "embedding", "seed": real,
+          "basis": RadialBasis.quadratic(120.0, 8)}  # fmt: skip
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if config == "F2":
@@ -227,7 +229,9 @@ def build(config: str, pp, real: int, L: float | None):
             part, sd, balanced = LATENT[config]
             cov = depth_covariate if part == "depth" else type_densities(sd, part)
             return Smalti(pp, T.domain, T.SUPPORT, intensity="latent", covariates=cov,
-                          latent_kw={"mark_ce_weight": 20.0, "class_balanced": balanced}, **kw)  # fmt: skip
+                          latent_kw={"mark_siren_w0": 5.0, "mark_ce_weight": 20.0, "class_balanced": balanced,
+                                     "private_dims": {}, "recon_channels": None},  # smalti 0.1
+                          **kw)  # fmt: skip
         sm = Smalti(pp, T.domain, T.SUPPORT, **kw)
     if config in ("F6", "F7"):
         with torch.random.fork_rng(devices=[]):

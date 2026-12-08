@@ -1,5 +1,45 @@
 # Scale separation of the latent trend and the interaction
 
+## Summary
+
+- **Question.** Which interaction range R should the model use, and does smoothing the trend
+  separate trend from interaction?
+- **Result.** R = 90 µm is as good as 120 µm (val PNLL 10.399 against 10.397). Smoothing the
+  trend at every scale (50-250 µm), also within regions, raises val PNLL to 10.60-11.12 and
+  makes the simulations overproduce microbes.
+- **Design decision.** `RadialBasis.quadratic(90, 8)` and `trend_scale_um=None` are the
+  defaults.
+
+## Details
+
+### Question
+
+Which interaction range R should the model use, and does smoothing the trend on a scale
+`ell > R` separate trend from interaction?
+
+### Result
+
+- R: Latent test PNLL at R = 90 µm is within twice the seed sd of R = 120 µm. Val PNLL is
+  10.399 against 10.397 (`out/a2_summary.csv`), so R* = 90 µm.
+- Trend smoothing hurts on Ntekas at every `ell` (50-250 µm). At R = 90 µm, val PNLL rises
+  from 10.399 without smoothing to 10.60-11.12, and the simulations overproduce microbes:
+  e.g. 39,411 at `ell` = 50 µm against 17,712 without smoothing (`out/d_summary.csv`,
+  `out/d_analysis_log.txt`).
+- Smoothing only within regions (`regionmask.py`, `ell` = 150 µm) still gives val PNLL
+  10.867 and simulated microbes at 2.0 times the observed count (decision "STOP";
+  `out/check_regionmask_log.txt`).
+- On the synthetic truth (Part C), smoothing does lower the short-range error of `phi`
+  (`out/c_errors.csv`), but this does not carry over to Ntekas.
+
+### Design decision
+
+The default basis is `RadialBasis.quadratic(90, 8)` (R = 90 µm, `DEFAULT_R_MAX`). The
+default is `trend_scale_um=None` (no trend smoothing). The text below was written when the
+default was R = 120 µm. The scripts set the values of that time explicitly
+(`"recon_channels": None`, and R per part), so rerunning reproduces the stored results.
+
+### Study
+
 The interaction reaches `R = r_max` (120 µm by default). A latent trend can
 vary on any scale its covariates and its mark network allow, so between ~50
 and ~120 µm trend and interaction can explain the same structure. On the
@@ -86,4 +126,11 @@ p-value.
 
 Outputs: `out/` (tables `a1_*`, `a2_*`, `c_*`, `d_*`, figures
 `a1_correlogram.png`, `c_heatmap_long.png`, `d_overview.png`,
-`d_envelope_mesothel_ta.png`).
+`d_envelope_mesothel_ta_R90.png`, `d_envelope_mesothel_ta_R120.png`).
+
+**`out/d_analysis_log.txt` ends in a traceback** (`pl.envelope`: "at most 8 models", in
+`d_figures`). The tables of Part D (`d_per_fit.csv`, `d_summary.csv`, `d_spearman.csv`)
+were written before the error and are complete; the numbers above come from them. The Part D
+figures were drawn afterwards, one envelope figure per R (`d_envelope_mesothel_ta_R90.png`,
+`_R120.png`, `d_overview.png`). Nothing used elsewhere (`studies/depth` and
+`studies/geometry` call `d_envelope`, not `d_figures`) comes from the failed step.

@@ -1,11 +1,134 @@
 # Encoder on type-corrected gene expression (tissue and lumen), no PCA
 
+## Summary
+
+- **Question.** Can the latent field read gene expression directly (no PCA, depth or
+  geometry), and which construction of that input works best on GSM8516368?
+- **Result.** 114 type-corrected genes alone give the best latent model (val PNLL 10.393).
+  A lumen kernel of 800 µm instead of 300 µm keeps the PNLL (differences up to 0.007, within
+  the seed spread) but removes the wedge-shaped sectors that split the lumen in the latent
+  field, and the fits vary less over the seeds.
+- **Design decision.** `smalti.pp.expression_field` with kernel sd 150 µm (tissue) and
+  800 µm (lumen), each gene standardised per region, reconstruction weight `9 / F`.
+
+## Details
+
+### Question
+
+Can the latent field read gene expression directly (no PCA, no depth, no geometry), and
+which construction of that input gives the best model on the reference section GSM8516368?
+
+#### Result
+
+- Of the latent models compared by the archived `analyse_final.py`, the final input with a
+  300 µm lumen kernel (114 type-corrected genes only, 150 µm in the tissue) has the lowest
+  val PNLL. Only Region, which has no latent field, is lower (`out/summary_final.csv`):
+
+  | Model | Val PNLL |
+  |---|---|
+  | `Genes_final` | 10.393 |
+  | version 3 (`Genes_s150`) | 10.406 |
+  | `G_geo` | 10.407 |
+  | `N_nodepth` | 10.411 |
+  | version 4 | 10.416 |
+  | Region | 10.386 |
+
+  Its simulations match the observed counts within 3 % for cells and microbes
+  (`out/sim_counts_final.csv`).
+- The release model `Genes_final_l800` (lumen kernel 800 µm, seeds 0-4):
+  - 153 of 595 pairs are reproducible over the seeds (`out/heatmap_ref_5seeds_log.txt`);
+  - the G envelopes of the three block pairs are not rejected (p_BH 0.18, 0.18, 0.075;
+    `out/g_envelopes_ref_tests.csv`);
+  - one simulation has 25,228 points against 24,105 in the fit part
+    (`out/sim_compare_ref_log.txt`);
+  - 7 of the 8 latent clusters lie entirely in the lumen or the tissue
+    (`out/plots_final_l800_log.txt`).
+
+### Lumen kernel: 300 µm against 800 µm
+
+With 300 µm, straight boundaries cut the lumen of the latent field into four wedge-shaped
+clusters; with 800 µm, three bands follow the shape of the lumen
+(`out/latent_clusters_final.png` against `out/latent_clusters_final_l800.png`, 8 k-means
+clusters on the UMAP of seed 0). `compare_lumen_kernel.py` compares the saved fits (seeds
+0, 1, 2 of each, no new fit). PNLL per point, mean (sd) over the seeds
+(`out/lumen_kernel_pnll_summary.csv`; split exactly by the block of the type and the
+region of the location; cells lie only in the tissue):
+
+| Part | Block | Region | 300 µm | 800 µm | 800 - 300 |
+|---|---|---|---|---|---|
+| val | all | all | 10.3932 (0.0067) | 10.3941 (0.0014) | +0.0009 |
+| val | all | tissue | 10.8311 (0.0089) | 10.8369 (0.0031) | +0.0058 |
+| val | all | lumen | 10.1349 (0.0054) | 10.1329 (0.0025) | -0.0020 |
+| val | cell | tissue | 10.5328 (0.0078) | 10.5399 (0.0043) | +0.0071 |
+| val | microbe | all | 10.3269 (0.0061) | 10.3249 (0.0029) | -0.0020 |
+| val | microbe | tissue | 12.7948 (0.0170) | 12.7922 (0.0078) | -0.0026 |
+| test | all | all | 10.0216 (0.0027) | 10.0241 (0.0036) | +0.0024 |
+| test | all | tissue | 10.4896 (0.0057) | 10.4962 (0.0053) | +0.0066 |
+| test | all | lumen | 9.7379 (0.0040) | 9.7378 (0.0031) | -0.0001 |
+| test | cell | tissue | 10.1757 (0.0057) | 10.1818 (0.0029) | +0.0061 |
+| test | microbe | all | 9.9482 (0.0049) | 9.9489 (0.0043) | +0.0007 |
+| test | microbe | tissue | 12.3444 (0.0207) | 12.3540 (0.0204) | +0.0096 |
+
+The microbes in the lumen are the "all, lumen" rows. The wider lumen kernel costs at most
+0.007 per point in the tissue and gains up to 0.002 in the lumen, within about one seed sd;
+the val PNLL varies about five times less over the seeds (sd 0.0014 against 0.0067).
+
+`I_rel` over 1-2 contact diameters, mean over the three seeds, correlated between the two
+versions over the type pairs (`out/lumen_kernel_irel_corr.csv`):
+
+| Block pair | Pairs | Pearson | Spearman |
+|---|---|---|---|
+| all | 595 | 0.91 | 0.92 |
+| cell-cell | 231 | 0.76 | 0.78 |
+| cell-microbe | 273 | 0.65 | 0.68 |
+| microbe-microbe | 91 | 0.87 | 0.90 |
+
+The interactions keep their overall pattern; the cell-microbe pairs agree least.
+
+**Why 800 µm.** The PNLL does not decide between the two kernels. The 800 µm kernel is chosen
+because the latent field then has no artificial sectors in the lumen and is more stable over
+the seeds.
+
+### Design decision
+
+`smalti.pp.expression_field` with the settings in `examples/ntekas/genes.py` is the encoder
+input of the default model:
+
+- genes expressed in at least 5 % of the fit cells, type-corrected log expression;
+- Gaussian kernel means with sd 150 µm in the tissue and 800 µm in the lumen;
+- each gene standardised per region;
+- no other channels.
+
+The default reconstruction weight `9 / F` (`recon_channels=9`) also comes from these fits.
+
+Only the `final_l800` chain is kept here. The versions v1-v4, v2fit and final (300 µm lumen
+kernel), with their checks and analyses, moved to `studies/archive/genes_versions/` (see
+`studies/archive/README.md`). Their outputs stay in `out/`. `build_final_l800.py` is now a
+thin wrapper over `smalti.pp.expression_field` that gives the stored input bit for bit; the
+original script is `studies/archive/genes_versions/build_final_l800.py`. The kept scripts:
+
+- `build_final_l800.py`: the gene input;
+- `compare_lumen_kernel.py`: 300 µm against 800 µm lumen kernel, from the saved fits;
+- `run_final_l800.py`: the fits;
+- `sim_compare_ref.py`, `sim_split_ref.py`: simulation and G envelopes;
+- `plots_final_l800.py`, `plots_ref_*.py`, `curves_final_l800.py`, `curves_ref_*.py`,
+  `heatmap_ref_styled.py`: figures.
+
+```bash
+caffeinate -i uv run python studies/genes/build_final_l800.py
+caffeinate -i uv run python studies/genes/run_final_l800.py --jobs 3 --seeds 5
+caffeinate -i uv run python studies/genes/sim_compare_ref.py
+caffeinate -i uv run python studies/genes/plots_final_l800.py
+```
+
+The text below documents the earlier versions; their scripts are archived.
+
 The encoder of the latent field reads gene expression directly as channels: in the
 tissue type-corrected, in the lumen as the filtered composition of the host reads,
 both smoothed on a large scale (sigma = 100 or 150 µm). No smoothing of the trend at
 the output. Fallback and reference: `N_nodepth` of `studies/depth`.
 
-## Files
+## Files of version 1 (archived in `studies/archive/genes_versions/`)
 
 - `build.py` (section 1): the gene filter, 500 HVG on the fit cells, the tissue
   input (Nadaraya-Watson mean of the type-corrected log expression of the fit
@@ -17,7 +140,8 @@ the output. Fallback and reference: `N_nodepth` of `studies/depth`.
 - `checks.py` (section 2): coupling of the lumen input with the microbial reads
   (2a), how much of the tissue input the neighbouring cell types explain (2b),
   control maps (2c).
-- `run.py`, `analyse.py` (sections 3 and 4): only after approval.
+- `run.py`, `analyse.py` (sections 3 and 4): only after approval; they became the fits and
+  the analysis of version 3 (below).
 
 ## Removed genes (before the HVG selection)
 
@@ -38,11 +162,11 @@ Gene names are upper case in these files. Removed, 29,475 genes in all:
 The full lists are in `out/removed_genes.json`, the 500 HVG in `out/hvg_genes.txt`.
 
 ```bash
-caffeinate -i uv run python studies/genes/build.py
-caffeinate -i uv run python studies/genes/checks.py
+caffeinate -i uv run python studies/archive/genes_versions/build.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/checks.py  # archived, not expected to run
 ```
 
-## Version 2 (`build_v2.py`, `checks_v2.py`; outputs `out/*_v2*`)
+## Version 2 (archived in `studies/archive/genes_versions/`: `build_v2.py`, `checks_v2.py`; outputs `out/*_v2*`)
 
 Only host genes of segmented tissue cells (fit cells), type-corrected and averaged.
 Tissue nodes: Nadaraya-Watson mean of the type-corrected log expression, sigma 100 or
@@ -163,7 +287,7 @@ The 100 genes (Moran's I, spatial sd of the smoothed type-corrected values):
 | 99 | MUC3 | 0.9728 | 0.1976 |
 | 100 | ITLN1 | 0.9727 | 0.2350 |
 
-## Version 3 (`build_v3.py`, `checks_v3.py`, `run.py`, `analyse.py`; outputs `out/*_v3*`)
+## Version 3 (archived in `studies/archive/genes_versions/`: `build_v3.py`, `checks_v3.py`, `run.py`, `analyse.py`; outputs `out/*_v3*`)
 
 - Genes: the filter of version 2, then all 114 genes expressed in at least 5 % of the
   fit cells (no selection by Moran's I).
@@ -189,13 +313,13 @@ The 100 genes (Moran's I, spatial sd of the smoothed type-corrected values):
   `out/poster_genes_v3.{png,pdf}` for the better sigma.
 
 ```bash
-caffeinate -i uv run python studies/genes/build_v3.py
-caffeinate -i uv run python studies/genes/checks_v3.py
-caffeinate -i uv run python studies/genes/run.py --jobs 3
-caffeinate -i uv run python studies/genes/analyse.py
+caffeinate -i uv run python studies/archive/genes_versions/build_v3.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/checks_v3.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/run.py --jobs 3  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/analyse.py  # archived, not expected to run
 ```
 
-## Version 4 (`build_v4.py`, `checks_v4.py`, `run_v4.py`, `analyse_v4.py`; outputs `out/*_v4*`)
+## Version 4 (archived in `studies/archive/genes_versions/`: `build_v4.py`, `checks_v4.py`, `run_v4.py`, `analyse_v4.py`; outputs `out/*_v4*`)
 
 As version 3 at sigma = 150 µm only, but the neighbourhood correction works on the
 scale of the input: the type shares of the fit cells are smoothed onto the tissue
@@ -208,13 +332,13 @@ version 3 (sigma = 150 µm) as a further reference, and draws
 `out/poster_genes_v4.{png,pdf}`.
 
 ```bash
-caffeinate -i uv run python studies/genes/build_v4.py
-caffeinate -i uv run python studies/genes/checks_v4.py
-caffeinate -i uv run python studies/genes/run_v4.py --jobs 3
-caffeinate -i uv run python studies/genes/analyse_v4.py
+caffeinate -i uv run python studies/archive/genes_versions/build_v4.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/checks_v4.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/run_v4.py --jobs 3  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/analyse_v4.py  # archived, not expected to run
 ```
 
-## v2fit (`build_v2fit.py`, `run_v2fit.py`, `analyse_v2fit.py`; outputs `out/*_v2fit*`)
+## v2fit (archived in `studies/archive/genes_versions/`: `build_v2fit.py`, `run_v2fit.py`, `analyse_v2fit.py`; outputs `out/*_v2fit*`)
 
 The 114 genes of version 3 at sigma = 150 µm, type-corrected, without any
 neighbourhood correction (the tissue channels equal those of version 3 before the
@@ -224,12 +348,12 @@ used. Three fits (seeds 0-2, R = 90 µm, recon 9/116), compared with N_nodepth,
 version 3 and version 4; poster `out/poster_genes_v2fit.{png,pdf}`.
 
 ```bash
-caffeinate -i uv run python studies/genes/build_v2fit.py
-caffeinate -i uv run python studies/genes/run_v2fit.py --jobs 3
-caffeinate -i uv run python studies/genes/analyse_v2fit.py
+caffeinate -i uv run python studies/archive/genes_versions/build_v2fit.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/run_v2fit.py --jobs 3  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/analyse_v2fit.py  # archived, not expected to run
 ```
 
-## Final version (`build_final.py`, `checks_final.py`, `run_final.py`, `analyse_final.py`; outputs `out/*_final*`)
+## Final version (archived in `studies/archive/genes_versions/`: `build_final.py`, `checks_final.py`, `run_final.py`, `analyse_final.py`; outputs `out/*_final*`)
 
 The 114 genes (filter of versions 3 and 4, expressed in at least 5 % of the fit
 cells); per fit cell the type-corrected log expression; at every node the Gaussian
@@ -244,8 +368,8 @@ the interaction strengths between all models (`agreement_*_final.csv`), and the
 poster figures `poster_genes_final`, `agreement_short_final`, `input_maps_final`.
 
 ```bash
-caffeinate -i uv run python studies/genes/build_final.py
-caffeinate -i uv run python studies/genes/checks_final.py
-caffeinate -i uv run python studies/genes/run_final.py --jobs 3
-caffeinate -i uv run python studies/genes/analyse_final.py
+caffeinate -i uv run python studies/archive/genes_versions/build_final.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/checks_final.py  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/run_final.py --jobs 3  # archived, not expected to run
+caffeinate -i uv run python studies/archive/genes_versions/analyse_final.py  # archived, not expected to run
 ```
