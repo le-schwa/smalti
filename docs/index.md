@@ -10,13 +10,11 @@ spatial omics data. It works with pandas DataFrames at its core, with optional
 AnnData adapters, and handles one or several modalities in one model, e.g. host
 cells and microbial reads.
 
-<!-- TODO: add the overview figure docs/_static/overview.png, then uncomment:
 ```{image} _static/overview.png
-:alt: smalti overview
-:width: 800px
+:alt: The smalti pipeline: first-order component, pairwise component, conditional intensity, fit and prediction
+:width: 100%
 :align: center
 ```
--->
 
 ## Manuscript
 

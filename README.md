@@ -15,9 +15,8 @@ AnnData adapters, and handles one or several modalities in one model, e.g. host
 cells and microbial reads.
 
 <p align="center">
-  <img src="docs/_static/overview.png" width="800" alt="smalti overview">
+  <img src="docs/_static/overview.png" width="100%" alt="The smalti pipeline: a first-order component learned from covariates (encoder, latent field, ground and mark net), a pairwise component on exact point locations (neighbourhood, interaction function, interaction score), combined into the conditional intensity, fitted by pseudolikelihood and used to predict types">
 </p>
-<!-- TODO: add the overview figure docs/_static/overview.png -->
 
 ## Documentation
 
