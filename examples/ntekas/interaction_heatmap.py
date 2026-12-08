@@ -37,6 +37,7 @@ import pandas as pd
 import torch
 
 from smalti import LATENT_NB68, Domain, PointPattern, Smalti, compare, pl
+from smalti.model import RadialBasis
 from smalti.pp import Split
 
 SECTION = "GSM8516368"
@@ -128,7 +129,8 @@ with np.load(DATA / f"{SECTION}_domain.npz") as z:
 split = Split(pp, df.part_ref.map({s: k for k, s in enumerate(FRACS)}).to_numpy(), tuple(FRACS),
               FRACS, seed=None)  # fmt: skip
 sm = Smalti(pp, domain, support={"cell": "tissue", "microbe": ["tissue", "lumen"]},
-            hard_core={"cell": 8.4}, split=split)  # fmt: skip
+            hard_core={"cell": 8.4}, split=split,
+            basis=RadialBasis.quadratic(120.0, 8))  # smalti 0.1, as the saved model  # fmt: skip
 sm.model.load_state_dict(torch.load(OUT / "model_region_emb.pt"))
 ax = sm.pl.interaction_heatmap(sizes=sizes, window=WINDOW, stars=False)
 ax.figure.savefig(OUT / "plots" / "interaction_heatmap_region_emb.png", dpi=170)
@@ -145,7 +147,8 @@ def covariates(quad, split):
 
 sm = Smalti(pp, domain, support={"cell": "tissue", "microbe": ["tissue", "lumen"]},
             hard_core={"cell": 8.4}, split=split, intensity="latent", covariates=covariates,
-            latent_kw=LATENT_NB68 | {"private_dims": {"microbe": 16}, "private_hidden": (32,)})  # fmt: skip
+            latent_kw=LATENT_NB68 | {"private_dims": {"microbe": 16}, "private_hidden": (32,)},
+            basis=RadialBasis.quadratic(120.0, 8))  # smalti 0.1, as the saved model  # fmt: skip
 sm.model.load_state_dict(torch.load(OUT / "model_latent_rec_emb.pt"))
 ax = sm.pl.interaction_heatmap(sizes=sizes, window=WINDOW, stars=False)
 ax.figure.savefig(OUT / "plots" / "interaction_heatmap_latent_rec_emb.png", dpi=170)

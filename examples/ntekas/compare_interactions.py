@@ -33,7 +33,7 @@ import pandas as pd
 import torch
 
 from smalti import LATENT_NB68, Domain, PointPattern, Smalti, compare, pl
-from smalti.model import HardCore
+from smalti.model import HardCore, RadialBasis
 from smalti.pp import Split
 
 SECTION = "GSM8516368"
@@ -68,7 +68,8 @@ def covariates(quad, split):
     return latent_covariates.covariates(quad, split, with_density=True)
 
 
-common = {"support": {"cell": "tissue", "microbe": ["tissue", "lumen"]},
+# the basis of smalti 0.1, with which the saved models were fitted
+common = {"support": {"cell": "tissue", "microbe": ["tissue", "lumen"]}, "basis": RadialBasis.quadratic(120.0, 8),
           "hard_core": {"cell": 8.4}, "split": split}  # fmt: skip
 setups = {
     "Region (linear)": ({"interaction": "linear"}, "model_region.pt"),

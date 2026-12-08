@@ -8,7 +8,7 @@ is also a first check that the sampler and the pseudolikelihood fit agree.
 Steps
 
 1. The truth: 4 types of one block ``"cell"`` in a 1.5 x 1.5 mm window, the
-   default basis ``RadialBasis.quadratic(120, 8)``, ``Saturation(3, "soft")``
+   basis ``RadialBasis.quadratic(120, 8)`` of the truth, ``Saturation(3, "soft")``
    and a 6 µm hard core. Three target curves (A x A repulsion, A x B bump, C x C
    mild attraction) are projected onto the basis (L² on ``[r0, r_max]``); the
    other 7 pairs are exactly 0 (controls for false findings).
@@ -190,7 +190,8 @@ plt.close(ax.figure)
 fits, fit_time = {}, {}
 for kind in ("linear", "embedding"):
     t0 = time.perf_counter()
-    sm = Smalti(sim, domain, support=SUPPORT, hard_core={"cell": R0}, interaction=kind)
+    sm = Smalti(sim, domain, support=SUPPORT, hard_core={"cell": R0}, interaction=kind,
+                basis=truth.basis)  # the basis of the truth  # fmt: skip
     sm.fit()
     fit_time[kind] = time.perf_counter() - t0
     fits[kind] = sm
@@ -268,7 +269,8 @@ print(pnll.round(5).to_string())
 # biases phi is not addressed here.
 late = {"truth": truth}
 for kind in ("linear", "embedding"):
-    sm = Smalti(sim, domain, support=SUPPORT, hard_core={"cell": R0}, interaction=kind)
+    sm = Smalti(sim, domain, support=SUPPORT, hard_core={"cell": R0}, interaction=kind,
+                basis=truth.basis)  # the basis of the truth  # fmt: skip
     sm.fit(restore_best=False)
     late[f"{kind}, last epoch"] = sm
 dist_late = compare.compare_curves(late, ref="truth", hard_core=HARD_CORE)

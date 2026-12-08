@@ -49,6 +49,7 @@ from smalti.evaluate import (
     pair_correlation,
     simulate_many,
 )
+from smalti.model import RadialBasis
 from smalti.pl import CATEGORICAL, TEXT, TEXT_2
 from smalti.pp import Split
 
@@ -97,7 +98,8 @@ def covariates(quad, split):
 
 
 def load_models(pp, domain, split) -> dict[str, Smalti]:
-    common = {"hard_core": {"cell": 8.4}, "split": split}
+    # the basis of smalti 0.1, with which the saved models were fitted
+    common = {"hard_core": {"cell": 8.4}, "split": split, "basis": RadialBasis.quadratic(120.0, 8)}
     setups = {
         "Region (embedding)": ({}, "model_region_emb.pt"),
         "Latent-rec (embedding)": (

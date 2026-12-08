@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from smalti import Domain, PointPattern, Smalti, pl
+from smalti.model import RadialBasis
 from smalti.pp import Split
 
 SECTION = "GSM8516368"
@@ -63,7 +64,8 @@ models, rows = {}, []
 for label, mask in (("no mask", False), ("hard-core mask", True)):
     t0 = time.perf_counter()
     sm = Smalti(pp, domain, support={"cell": "tissue", "microbe": ["tissue", "lumen"]},
-                hard_core={"cell": 8.4}, split=split, mask_hard_core=mask)  # fmt: skip
+                hard_core={"cell": 8.4}, split=split, mask_hard_core=mask,
+                basis=RadialBasis.quadratic(120.0, 8))  # smalti 0.1  # fmt: skip
     trace = sm.fit()
     seconds = time.perf_counter() - t0
     models[label] = sm

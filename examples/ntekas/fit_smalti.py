@@ -25,6 +25,7 @@ import pandas as pd
 import torch
 
 from smalti import LATENT_NB68, Domain, PointPattern, Smalti
+from smalti.model import RadialBasis
 from smalti.pp import Split
 
 SECTION = "GSM8516368"
@@ -61,6 +62,7 @@ common = {
     "support": {"cell": "tissue", "microbe": ["tissue", "lumen"]},
     "hard_core": {"cell": 8.4},
     "split": split,
+    "basis": RadialBasis.quadratic(120.0, 8),  # smalti 0.1, as the saved models
 }
 setups = {
     "Region (linear)": ({"interaction": "linear"}, "model_region.pt"),

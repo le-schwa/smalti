@@ -2,7 +2,7 @@
 
 Shared by the tutorial ``examples/synthetic/recovery.py`` and the study
 ``studies/regularisation/``. Four types of one block ``"cell"`` in a
-1.5 x 1.5 mm window, the default basis ``RadialBasis.quadratic(120, 8)``,
+1.5 x 1.5 mm window, the basis ``RadialBasis.quadratic(120, 8)`` (the default of smalti 0.1),
 ``Saturation(3, "soft")`` and a 6 µm hard core. Three target curves (A x A
 repulsion, A x B bump, C x C mild attraction) are projected onto the basis
 (L² on ``[r0, r_max]``), so the truth lies exactly in the basis; the other 7
