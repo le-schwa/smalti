@@ -1,10 +1,10 @@
 [project]
 name = "smalti"
-version = "0.1.0"
+version = "0.2.0"
 description = "Spatial Marked point processes with Analysis, Latent Trends and Interactions"
 readme = "README.md"
 authors = [
-    { name = "Leander Schwarzmeier", email = "leander-schwarzmeier@web.de" }
+    { name = "Leander Schwarzmeier", email = "leander.schwarzmeier@helmholtz-munich.de" }
 ]
 requires-python = ">=3.11"
 dependencies = [

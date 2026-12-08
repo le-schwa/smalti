@@ -18,6 +18,9 @@ dist/
 # OS
 .DS_Store
 
+# Local Claude Code settings
+.claude/
+
 # Local data (raw GEO files, converted outputs); only data/README.md is tracked
 /data/*
 !/data/README.md
@@ -29,8 +32,8 @@ dist/
 # Benchmark outputs
 /benchmarks/out/
 
-# Study outputs
-/studies/*/out/
+# Study outputs (also of archived studies)
+/studies/**/out/
 
 # Documentation build
 docs/_build/
