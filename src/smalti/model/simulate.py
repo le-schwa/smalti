@@ -22,13 +22,20 @@ below hold between 0 and 1 points too. A birth proposes a quadrature node with p
 ``w * sum_c lambda_c(u_j)`` over the simulated types allowed at the node, a
 location uniform in the node's square and a type with probability proportional
 to ``lambda_c(u_j)``. With ``Z = w * sum_j sum_c support * lambda_c(u_j)`` the
-first-order intensity cancels:
+first-order intensity cancels up to the difference between the intensity at
+the point and at its node:
 
-    log alpha_birth = log Z + S*(xi, c | x) - log(n + 1)
-    log alpha_death = log n - log Z - S*(eta, c | x \\ eta)
+    log alpha_birth = log Z + S*(xi, c | x) - log(n + 1) + delta(xi, c)
+    log alpha_death = log n - log Z - S*(eta, c | x \\ eta) - delta(eta, c)
 
-where ``S*`` is the exponent above. With ``S* == 0`` this is the birth-death
-chain of a Poisson process with mean ``Z``.
+where ``S*`` is the exponent above and ``delta(u, c) = log lambda_c(u) - log
+lambda_c(node of u)``. For a `GroundMarkIntensity` the two differ where the
+node's square straddles a compartment boundary (the region of the point sets
+the base, the allowed types and the mark distribution, as in the
+pseudolikelihood) and, with a trend scale, through the bilinear reading of the
+smoothed trend; a birth of a type not allowed at the point is rejected. For
+other intensities ``delta`` is 0. With ``S* == 0`` and ``delta == 0`` this is
+the birth-death chain of a Poisson process with mean ``Z``.
 
 A sweep is a fixed number ``m`` of steps, ``max(ceil(Z), 1)`` unless
 ``proposals_per_sweep`` says otherwise, set once before the chain starts. It
@@ -76,7 +83,7 @@ from scipy.spatial import cKDTree
 from torch import nn
 
 from smalti.data.pattern import PointPattern
-from smalti.model.basis import neighbour_sums
+from smalti.model.basis import RadialBasis, neighbour_sums
 from smalti.model.hardcore import HardCore
 from smalti.model.intensity import Intensity
 from smalti.model.quadrature import Quadrature
@@ -148,8 +155,10 @@ def birth_death(
         Source of randomness.
     engine : {"numba", "python"}
         ``"numba"`` (default): each sweep runs in one compiled call
-        (`smalti.model._simulate_numba`), about 15 times faster; ``"python"``:
-        the reference implementation in numpy. Same model, proposal and
+        (`smalti.model._simulate_numba`), about 15 times faster. ``"python"``:
+        the reference implementation in numpy, readable and slow, kept for
+        tests (``tests/test_simulate_engines.py`` checks the numba engine
+        against it) and debugging; not meant for analyses. Same model, proposal and
         acceptance probabilities; the numba engine reads the bumps of the
         basis from a cubic Hermite table (error below 1e-11 per bump). Both
         draw from ``rng`` in the same order, so the same seed gives the same
@@ -274,6 +283,10 @@ class _Chain:
         self.sim_type = sim_block[self.type_block]
 
         basis = model.basis
+        if type(basis) is not RadialBasis:
+            raise NotImplementedError(
+                f"birth_death supports the Gaussian RadialBasis only, got {type(basis).__name__}"
+            )
         self.r_max = float(basis.r_max)
         self.centres = np.asarray(basis.centres, dtype=np.float64)
         self.widths = np.asarray(basis.widths, dtype=np.float64)
@@ -309,6 +322,9 @@ class _Chain:
         support = quad.type_support(pattern) & self.sim_type[None, :]
         log_lam = np.asarray(intensity.log_lambda(quad.xy), dtype=np.float64)
         lam = np.where(support, np.exp(np.where(support, log_lam, 0.0)), 0.0)
+        # the trend at the point itself (Metropolis-Hastings correction of the proposal)
+        self.node_log_lam = np.ascontiguousarray(np.where(support, log_lam, -np.inf))
+        self.trend = _trend_tables(intensity, quad)
         w = float(quad.weight)
         node_mass = lam.sum(axis=1) * w
         self.Z = float(node_mass.sum())
@@ -360,6 +376,8 @@ class _Chain:
         self.n_free = cap
         self.n = 0
         self.n_block = np.zeros(len(blocks), dtype=np.int64)
+        #: log lambda_c(point) - log lambda_c(node) of every live point (0 for the others)
+        self.delta = np.zeros(cap)
 
     # -- spatial hash and point slots ------------------------------------------ #
 
@@ -433,6 +451,7 @@ class _Chain:
         self.xs, self.cs, self.nodes = grow(self.xs), grow(self.cs), grow(self.nodes)
         self.cell_of, self.bucket_pos = grow(self.cell_of), grow(self.bucket_pos)
         self.live, self.live_pos = grow(self.live), grow(self.live_pos)
+        self.delta = grow(self.delta)
         self.free = grow(self.free)
         self.free[: new - old] = np.arange(new - 1, old - 1, -1)
         self.n_free = new - old
@@ -443,6 +462,18 @@ class _Chain:
         self.bucket_items = items
 
     # -- the exponent S* ------------------------------------------------------- #
+
+    def trend_delta(self, x: float, y: float, c: int, node: int) -> float:
+        """``log lambda_c(x, y) - log lambda_c(node)``: the Metropolis-Hastings factor of a birth.
+
+        The proposal draws (x, y) uniformly in the square of ``node`` with the
+        intensity of the node; the target has the intensity at the point.
+        ``-inf`` where ``c`` is not allowed at (x, y); 0 for an intensity
+        without regions (see `_trend_tables`).
+        """
+        if self.trend["mode"] == _TREND_NONE:
+            return 0.0
+        return _trend_at(x, y, c, node, self.trend) - float(self.node_log_lam[node, c])
 
     def s_at(self, x: float, y: float, c: int, node: int, exclude: int = -1) -> float:
         """``sat(S) - penalty * h`` at (x, y) for type ``c``, born in ``node``.
@@ -497,9 +528,13 @@ class _Chain:
                     x = self.node_xy[node, 0] + rng.uniform(-self.half, self.half)
                     y = self.node_xy[node, 1] + rng.uniform(-self.half, self.half)
                     c = min(int(np.searchsorted(self.mark_cdf[node], rng.random())), n_types - 1)
-                    log_alpha = self.log_Z + self.s_at(x, y, c, node) - math.log(self.n + 1)
+                    d = self.trend_delta(x, y, c, node)
+                    if not math.isfinite(d):
+                        continue  # c is not allowed at the point: target density 0
+                    log_alpha = self.log_Z + self.s_at(x, y, c, node) - math.log(self.n + 1) + d
                     if log_alpha >= 0 or rng.random() < math.exp(log_alpha):
-                        self.add(x, y, c, node)
+                        i = self.add(x, y, c, node)  # may grow the arrays, delta included
+                        self.delta[i] = d
                         births_acc += 1
                 else:
                     deaths += 1
@@ -507,7 +542,7 @@ class _Chain:
                     s = self.s_at(
                         self.xs[i, 0], self.xs[i, 1], int(self.cs[i]), int(self.nodes[i]), i
                     )
-                    log_alpha = math.log(self.n) - self.log_Z - s
+                    log_alpha = math.log(self.n) - self.log_Z - s - self.delta[i]
                     if log_alpha >= 0 or rng.random() < math.exp(log_alpha):
                         self.remove(i)
                         deaths_acc += 1
@@ -542,6 +577,132 @@ class _Chain:
     def pattern(self) -> PointPattern:
         live = np.sort(self.live[: self.n])
         return PointPattern(self.xs[live].copy(), self.cs[live].copy(), self.vocab, name=self.name)
+
+
+_TREND_NONE, _TREND_TABLE, _TREND_SMOOTH = 0, 1, 2
+
+
+def _trend_tables(intensity: Intensity, quad: Quadrature) -> dict:
+    """What the sampler needs to evaluate ``log lambda_c`` at a point itself.
+
+    The proposal draws a point uniformly in the square of a node with the
+    intensity of the node; the target has the intensity at the point. The two
+    differ where the square straddles a compartment boundary (the region of
+    the point, not of the node, sets the base, the allowed types and the mark
+    distribution) and, with a trend scale, through the bilinear reading of the
+    smoothed trend. For a `GroundMarkIntensity` this gives:
+
+    - ``mode = _TREND_TABLE`` (no trend scale): ``ltab[node, r, c]``, the trend
+      with the inputs of the node and the region ``r``; a point reads the row
+      of its node and its own region (a latent field reads its node anyway);
+    - ``mode = _TREND_SMOOTH``: the smoothed trend per (region, type) pair on
+      the smoothing raster, read bilinearly as `TrendSmoother.read`;
+
+    plus the domain raster of regions (read as `Domain.label_at`). Any other
+    intensity has no regions; it is evaluated at the node (``mode =
+    _TREND_NONE``, no correction).
+    """
+    from smalti.model.ground_mark import GroundMarkIntensity
+
+    if not isinstance(intensity, GroundMarkIntensity):
+        return {"mode": _TREND_NONE}
+    dom = intensity.domain
+    lut = intensity._label_to_region
+    labels = np.asarray(dom.labels, dtype=np.int64)
+    raster = lut[np.clip(labels, -1, len(lut) - 2) + 1]
+    out = {
+        "region_raster": np.ascontiguousarray(raster, dtype=np.int64),
+        "x0": float(dom.origin[0]),
+        "y0": float(dom.origin[1]),
+        "px": float(dom.px_um),
+    }
+    was_training = intensity.training
+    intensity.eval()  # a latent field at its posterior mean, as `log_lambda`
+    try:
+        with torch.no_grad():
+            if intensity._smoother is None:
+                inputs = intensity.inputs(quad.xy)
+                inside = np.asarray(inputs["region"]) >= 0
+                n_regions, n_types = len(intensity.regions), len(intensity.vocab)
+                ltab = np.full((len(quad.xy), n_regions, n_types), -np.inf)
+                for r in range(n_regions):
+                    sub = {k: np.asarray(v)[inside] for k, v in inputs.items()}
+                    sub["region"] = np.full(int(inside.sum()), r, dtype=np.int64)
+                    ltab[inside, r] = intensity.log_lambda_inputs(sub).double().cpu().numpy()
+                out |= {"mode": _TREND_TABLE, "ltab": np.ascontiguousarray(ltab)}
+            else:
+                s = intensity._smoother
+                nodes = intensity._raw_log_lambda(intensity._grid_inputs)
+                out |= {
+                    "mode": _TREND_SMOOTH,
+                    "field": np.ascontiguousarray(s.smooth(nodes).double().cpu().numpy()),
+                    "pair": np.ascontiguousarray(s.pair.cpu().numpy(), dtype=np.int64),
+                    "allowed": np.ascontiguousarray(intensity.allowed_rt.cpu().numpy()),
+                    "sx0": float(s.origin[0]),
+                    "sy0": float(s.origin[1]),
+                    "spacing": float(s.spacing),
+                    "shape": (int(s.shape[0]), int(s.shape[1])),
+                }
+    finally:
+        intensity.train(was_training)
+    return out
+
+
+def _region_at(x: float, y: float, t: dict) -> int:
+    """Region of a point on the domain raster, as `Domain.label_at`; -1 outside every compartment."""
+    col = math.floor((x - t["x0"]) / t["px"])
+    row = math.floor((y - t["y0"]) / t["px"])
+    h, w = t["region_raster"].shape
+    if row < 0 or row >= h or col < 0 or col >= w:
+        return -1
+    return int(t["region_raster"][row, col])
+
+
+def _trend_at(x: float, y: float, c: int, node: int, t: dict) -> float:
+    """``log lambda_c`` at the point (x, y) in the square of ``node`` (see `_trend_tables`).
+
+    ``-inf`` outside every compartment or where ``c`` is not allowed. Only for
+    ``mode != _TREND_NONE``.
+    """
+    r = _region_at(x, y, t)
+    if r < 0:
+        return -math.inf
+    if t["mode"] == _TREND_TABLE:
+        return float(t["ltab"][node, r, c])
+    if not t["allowed"][r, c]:
+        return -math.inf
+    h, w = t["shape"]
+    gx, gy = (x - t["sx0"]) / t["spacing"], (y - t["sy0"]) / t["spacing"]
+    fx, fy = math.floor(gx), math.floor(gy)
+    tx, ty = gx - fx, gy - fy
+    ch = int(t["pair"][r, c])
+    v = 0.0
+    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):  # the corners of `TrendSmoother.locate`
+        cx = min(max(fx + dx, 0), w - 1)
+        cy = min(max(fy + dy, 0), h - 1)
+        v += (tx if dx else 1.0 - tx) * (ty if dy else 1.0 - ty) * float(t["field"][ch, cy * w + cx])
+    return v
+
+
+def _trend_args(t: dict) -> tuple:
+    """The trend tables as positional arguments of `_simulate_numba.sweep` (placeholders when unused)."""
+    h, w = t.get("shape", (1, 1))
+    return (
+        int(t["mode"]),
+        t.get("region_raster", np.zeros((1, 1), dtype=np.int64)),
+        float(t.get("x0", 0.0)),
+        float(t.get("y0", 0.0)),
+        float(t.get("px", 1.0)),
+        t.get("ltab", np.zeros((1, 1, 1))),
+        t.get("field", np.zeros((1, 1))),
+        t.get("pair", np.zeros((1, 1), dtype=np.int64)),
+        t.get("allowed", np.zeros((1, 1), dtype=np.bool_)),
+        float(t.get("sx0", 0.0)),
+        float(t.get("sy0", 0.0)),
+        float(t.get("spacing", 1.0)),
+        int(h),
+        int(w),
+    )
 
 
 def _saturate_scalar(s: float, bound: float, mode: int) -> float:
@@ -639,6 +800,7 @@ class _NumbaChain(_Chain):
             grow(self.live_pos),
         )
         self.nxt, self.prv = grow(self.nxt, -1), grow(self.prv, -1)
+        self.delta = grow(self.delta)
         n_free = int(self.state[1])
         free = np.zeros(new, dtype=np.int64)
         # new slots below the old free ones, so the old stack order is kept on top
@@ -717,7 +879,8 @@ class _NumbaChain(_Chain):
                 self.grid_lo, self.side, self.nx, self.ny, self.reach, self.theta_ct,
                 self.centres, self.widths, self.table_v, self.table_d, self.dr, self.use_table,
                 self.r_max, self.r0_type, self.penalty, self.frozen, self.sat_bound,
-                self.sat_mode, self.separately,
+                self.sat_mode, self.separately, self.delta, self.node_log_lam,
+                *_trend_args(self.trend),
             )  # fmt: skip
             n = int(self.state[0])
             hit = stop_if_n_exceeds is not None and n > int(stop_if_n_exceeds)

@@ -183,14 +183,60 @@ def remove_point(i, cs, cell_of, head, nxt, prv, live, live_pos, free, state, n_
 
 
 @njit(cache=True)
+def trend_delta(x, y, c, node, node_log_lam, mode, raster, x0, y0, px, ltab, field, pair, allowed,
+                sx0, sy0, spacing, h, w):  # fmt: skip
+    """``log lambda_c(x, y) - log lambda_c(node)``, as `smalti.model.simulate._Chain.trend_delta`.
+
+    ``mode`` 0: no regions, 0; 1: the per-(node, region) table ``ltab``; 2: the
+    smoothed trend ``field`` read bilinearly. ``-inf`` where ``c`` is not
+    allowed at the point.
+    """
+    if mode == 0:
+        return 0.0
+    col = math.floor((x - x0) / px)
+    row = math.floor((y - y0) / px)
+    if row < 0 or row >= raster.shape[0] or col < 0 or col >= raster.shape[1]:
+        return -math.inf
+    r = raster[row, col]
+    if r < 0:
+        return -math.inf
+    if mode == 1:
+        v = ltab[node, r, c]
+    else:
+        if not allowed[r, c]:
+            return -math.inf
+        gx = (x - sx0) / spacing
+        gy = (y - sy0) / spacing
+        fx = math.floor(gx)
+        fy = math.floor(gy)
+        tx = gx - fx
+        ty = gy - fy
+        ch = pair[r, c]
+        v = 0.0
+        for k in range(4):
+            dx = k % 2
+            dy = k // 2
+            cx = min(max(fx + dx, 0), w - 1)
+            cy = min(max(fy + dy, 0), h - 1)
+            wt = (tx if dx else 1.0 - tx) * (ty if dy else 1.0 - ty)
+            v += wt * field[ch, cy * w + cx]
+    return v - node_log_lam[node, c]
+
+
+@njit(cache=True)
 def sweep(rng, m, node_cdf, mark_cdf, node_xy, half, log_Z, xs, cs, nodes, cell_of, head, nxt,
           prv, live, live_pos, free, state, n_block, type_block, grid_lo, side, nx, ny,
           reach, theta_ct, centres, widths, table_v, table_d, dr, use_table, r_max, r0_type,
-          penalty, frozen, sat_bound, sat_mode, separately):  # fmt: skip
+          penalty, frozen, sat_bound, sat_mode, separately, delta, node_log_lam, t_mode,
+          t_raster, t_x0, t_y0, t_px, t_ltab, t_field, t_pair, t_allowed, t_sx0, t_sy0,
+          t_spacing, t_h, t_w):  # fmt: skip
     """One sweep: ``m`` steps, each a birth or a death proposal with probability 1/2.
 
     A death proposed in the empty pattern leaves it unchanged (and is counted
     as neither); ``m`` is fixed for the chain, see `smalti.model.simulate`.
+    A birth carries the Metropolis-Hastings factor ``exp(delta)`` of the trend
+    at the point against the trend of its node (`trend_delta`; rejected where
+    the type is not allowed at the point), its death divides by it.
 
     Returns ``(births, births accepted, deaths, deaths accepted)``.
     """
@@ -207,13 +253,18 @@ def sweep(rng, m, node_cdf, mark_cdf, node_xy, half, log_Z, xs, cs, nodes, cell_
             x = node_xy[node, 0] - half + 2.0 * half * rng.random()
             y = node_xy[node, 1] - half + 2.0 * half * rng.random()
             c = min(np.searchsorted(mark_cdf[node], rng.random()), n_types - 1)
+            d = trend_delta(x, y, c, node, node_log_lam, t_mode, t_raster, t_x0, t_y0, t_px,
+                            t_ltab, t_field, t_pair, t_allowed, t_sx0, t_sy0, t_spacing, t_h, t_w)  # fmt: skip
+            if not math.isfinite(d):
+                continue  # c is not allowed at the point: target density 0
             s = s_star(x, y, c, node, -1, xs, cs, head, nxt, grid_lo, side, nx, ny, reach,
                        theta_ct, centres, widths, table_v, table_d, dr, use_table, r_max,
                        type_block, r0_type, penalty, frozen, sat_bound, sat_mode, separately)  # fmt: skip
-            log_alpha = log_Z + s - math.log(n + 1)
+            log_alpha = log_Z + s - math.log(n + 1) + d
             if log_alpha >= 0.0 or rng.random() < math.exp(log_alpha):
-                add_point(x, y, c, node, xs, cs, nodes, cell_of, head, nxt, prv, live,
-                          live_pos, free, state, n_block, type_block, grid_lo, side, nx, ny)  # fmt: skip
+                i = add_point(x, y, c, node, xs, cs, nodes, cell_of, head, nxt, prv, live,
+                              live_pos, free, state, n_block, type_block, grid_lo, side, nx, ny)  # fmt: skip
+                delta[i] = d
                 births_acc += 1
         else:
             deaths += 1
@@ -222,7 +273,7 @@ def sweep(rng, m, node_cdf, mark_cdf, node_xy, half, log_Z, xs, cs, nodes, cell_
                        side, nx, ny, reach, theta_ct, centres, widths, table_v, table_d, dr,
                        use_table, r_max, type_block, r0_type, penalty, frozen, sat_bound,
                        sat_mode, separately)  # fmt: skip
-            log_alpha = math.log(n) - log_Z - s
+            log_alpha = math.log(n) - log_Z - s - delta[i]
             if log_alpha >= 0.0 or rng.random() < math.exp(log_alpha):
                 remove_point(i, cs, cell_of, head, nxt, prv, live, live_pos, free, state,
                              n_block, type_block)  # fmt: skip
