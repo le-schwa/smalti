@@ -16,6 +16,7 @@ inspect a model by hand.
    :toctree: generated
 
    model.RadialBasis
+   model.BinBasis
    model.NeighbourSums
    model.neighbour_sums
    model.Quadrature
@@ -47,6 +48,7 @@ inspect a model by hand.
 
    model.LinearInteraction
    model.EmbeddingInteraction
+   model.FreeFormInteraction
    model.BasisInteraction
    model.PinnedInteraction
    model.Saturation

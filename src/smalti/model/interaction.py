@@ -27,7 +27,7 @@ import torch
 from torch import Tensor, nn
 
 from smalti.data.pattern import Vocab, _check_vocab, _normalise_vocab
-from smalti.model.basis import RadialBasis
+from smalti.model.basis import BinBasis, RadialBasis
 from smalti.model.saturation import Saturation
 
 #: keeps the gradient of the group penalties finite at a zero curve
@@ -60,8 +60,11 @@ def _roughness(basis: RadialBasis) -> np.ndarray:
     """(K, K) float64 ``Omega_kl = int_0^r_max B_k''(r) B_l''(r) dr`` (trapezoidal rule).
 
     ``B_k'' = B_k * ((r - c_k)^2 / w_k^4 - 1 / w_k^2)`` for the Gaussian bumps,
-    zero beyond ``r_max`` as the bumps themselves.
+    zero beyond ``r_max`` as the bumps themselves. Zero for a `BinBasis`, whose
+    indicators have no second derivative (``smooth`` is not allowed with bins).
     """
+    if isinstance(basis, BinBasis):
+        return np.zeros((basis.n_basis, basis.n_basis))
 
     def second(r):
         z = (r[:, None] - basis.centres) / basis.widths
@@ -155,6 +158,8 @@ class BasisInteraction(nn.Module):
             if not (np.isfinite(v) and v >= 0):
                 raise ValueError(f"{name} must be finite and >= 0, got {v!r}")
             strengths[name] = v
+        if isinstance(basis, BinBasis) and strengths["smooth"] > 0:
+            raise ValueError("smooth is not defined for a BinBasis (indicator bins)")
         self.vocab: Vocab = vocab
         self.basis = basis
         self.saturation = saturation
@@ -801,3 +806,162 @@ class PinnedInteraction(BasisInteraction):
 
     def _repr_extra(self) -> str:
         return f"base={type(self.base).__name__}, {self.n_pins} pins on {self.n_pairs} pairs, "
+
+
+class FreeFormInteraction(BasisInteraction):
+    """``phi(r, c, t)`` from one MLP, without a radial basis: the free-form ablation.
+
+    ``phi(r, c, t) = f([gamma(r), e_c + e_t, e_c * e_t])``, with ``e`` a type
+    embedding, ``gamma(r)`` the Fourier features of ``u = r / r_max`` (``u``
+    and ``sin, cos(2 pi 2^j u)`` for ``j < octaves``) and ``f`` an MLP with
+    tanh hidden layers and a zero-initialised linear output layer, so
+    ``phi == 0`` at the start, as in `EmbeddingInteraction`. The input is
+    symmetric in ``(c, t)``, so ``phi`` is symmetric by construction. Nothing
+    of ``r`` factorises out of the pair: any shape the net can express is
+    available at any ``r``, and there is no smoothness penalty.
+
+    It needs a `BinBasis`: the neighbour sums are then exact neighbour counts
+    per bin, and ``S(u, c) = sum_{k, t} N[u, k, t] phi(r_k, c, t)`` with
+    ``r_k`` the bin centres, i.e. `theta` is ``f`` at the bin centres. The
+    only approximation is the position of a neighbour within its bin (a
+    quadrature error, controlled by the bin width). `profile` evaluates ``f``
+    at the requested ``r`` directly (0 beyond ``r_max``).
+
+    Parameters
+    ----------
+    vocab : sequence of (str, str)
+        Types as ``(block, mark)`` pairs.
+    basis : BinBasis
+        The bins the neighbour sums were computed with.
+    saturation : Saturation, optional
+        Upper bound on the finished sum ``S``.
+    embed_dim : int
+        Width of the embeddings, >= 1; 8.
+    embed_std : float
+        Standard deviation of the initial embeddings, > 0; 0.5 (as
+        `EmbeddingInteraction`).
+    hidden : sequence of int
+        Hidden widths of ``f``; (30,) matches the number of free parameters
+        of the default `EmbeddingInteraction` (8 bumps, ``embed_dim`` 8,
+        ``hidden_pair`` (32,)) for 34 types within 1 %.
+    octaves : int
+        Number of Fourier octaves of ``gamma``, >= 0; 4.
+    seed : int
+        ``torch.manual_seed(seed)`` for the initialisation (embedding, then
+        the layers), inside ``torch.random.fork_rng``.
+
+    Raises
+    ------
+    TypeError
+        If ``basis`` is not a `BinBasis`, or as `BasisInteraction`.
+    ValueError
+        As `BasisInteraction`, or for invalid sizes.
+
+    Notes
+    -----
+    No penalties and no ``coef_mask``. `birth_death` and `Smalti.save` do not
+    support this class; it is meant for fitting and comparing curves.
+    """
+
+    #: rows of the r grid per forward pass in `profile`
+    _CHUNK = 64
+
+    def __init__(
+        self,
+        vocab: Sequence[tuple[str, str]],
+        basis: BinBasis,
+        *,
+        saturation: Saturation | None = None,
+        embed_dim: int = 8,
+        embed_std: float = 0.5,
+        hidden: Sequence[int] = (30,),
+        octaves: int = 4,
+        seed: int = 2,
+    ) -> None:
+        if not isinstance(basis, BinBasis):
+            raise TypeError(f"FreeFormInteraction needs a BinBasis, got {type(basis).__name__}")
+        super().__init__(vocab, basis, saturation=saturation)
+        if int(embed_dim) != embed_dim or embed_dim < 1:
+            raise ValueError(f"embed_dim must be an integer >= 1, got {embed_dim!r}")
+        if not (np.isfinite(embed_std) and embed_std > 0):
+            raise ValueError(f"embed_std must be finite and > 0, got {embed_std!r}")
+        if int(octaves) != octaves or octaves < 0:
+            raise ValueError(f"octaves must be an integer >= 0, got {octaves!r}")
+        hidden = tuple(int(h) for h in hidden)
+        if any(h < 1 for h in hidden):
+            raise ValueError(f"hidden widths must be >= 1, got {hidden!r}")
+        self.embed_dim, self.embed_std = int(embed_dim), float(embed_std)
+        self.hidden, self.octaves, self.seed = hidden, int(octaves), int(seed)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(self.seed)
+            self.embed = nn.Embedding(self.n_types, self.embed_dim)
+            nn.init.normal_(self.embed.weight, std=self.embed_std)
+            layers: list[nn.Module] = []
+            width = 1 + 2 * self.octaves + 2 * self.embed_dim
+            for h in self.hidden:
+                layers += [nn.Linear(width, h), nn.Tanh()]
+                width = h
+            head = nn.Linear(width, 1)
+            nn.init.zeros_(head.weight)
+            nn.init.zeros_(head.bias)
+            self.phi_net = nn.Sequential(*layers, head)
+        idx = torch.arange(self.n_types)
+        self.register_buffer("ii", idx.repeat_interleave(self.n_types), persistent=False)
+        self.register_buffer("jj", idx.repeat(self.n_types), persistent=False)
+        freq = 2.0 * np.pi * 2.0 ** np.arange(self.octaves)
+        self.register_buffer("freq", torch.as_tensor(freq, dtype=torch.float32), persistent=False)
+        self.register_buffer("r_nodes", torch.tensor(np.array(basis.centres), dtype=torch.float32),
+                             persistent=False)  # fmt: skip
+
+    def _features(self, r: Tensor) -> Tensor:
+        """(n, 1 + 2 octaves) ``gamma(r)``."""
+        u = (r / self.basis.r_max).reshape(-1, 1)
+        a = u * self.freq.to(u.dtype)
+        return torch.cat([u, torch.sin(a), torch.cos(a)], dim=1)
+
+    def _phi(self, r: Tensor) -> Tensor:
+        """(n, T, T) ``f`` at the distances ``r`` (n,)."""
+        g = self._features(r)
+        e = self.embed.weight
+        a, b = e[self.ii], e[self.jj]
+        pair = torch.cat([a + b, a * b], dim=-1)  # (T*T, 2E), symmetric in (c, t)
+        n, m = g.shape[0], pair.shape[0]
+        x = torch.cat([g[:, None, :].expand(n, m, g.shape[1]),
+                       pair[None, :, :].expand(n, m, pair.shape[1])], dim=-1)  # fmt: skip
+        return self.phi_net(x).view(n, self.n_types, self.n_types)
+
+    def _theta(self) -> Tensor:
+        """(K, T, T) ``f`` at the bin centres."""
+        return self._phi(self.r_nodes.to(self._param().dtype)).contiguous()
+
+    @property
+    def n_free(self) -> int:
+        """Number of parameters (embedding and MLP)."""
+        return sum(p.numel() for p in self.parameters())
+
+    @torch.no_grad()
+    def profile(self, r: np.ndarray | Sequence[float] | float) -> np.ndarray:
+        """``phi(r, c, t)``: ``f`` evaluated at ``r`` itself (not at the bin centres).
+
+        Parameters
+        ----------
+        r : float or array of float
+            Distances in µm; flattened to (n,).
+
+        Returns
+        -------
+        np.ndarray
+            (n, T, T), symmetric in the last two axes; 0 where ``r > r_max``.
+        """
+        r = np.array(r, dtype=np.float64).reshape(-1)  # a writable copy for torch
+        dtype = self._param().dtype
+        out = np.empty((r.size, self.n_types, self.n_types), dtype=np.float64)
+        for s in range(0, r.size, self._CHUNK):
+            rr = torch.as_tensor(r[s:s + self._CHUNK], dtype=dtype, device=self._param().device)
+            out[s:s + self._CHUNK] = self._phi(rr).cpu().numpy()
+        out[r > self.basis.r_max] = 0.0
+        return out
+
+    def _repr_extra(self) -> str:
+        return (f"embed_dim={self.embed_dim}, embed_std={self.embed_std:g}, hidden={self.hidden}, "
+                f"octaves={self.octaves}, ")  # fmt: skip

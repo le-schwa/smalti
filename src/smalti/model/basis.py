@@ -163,6 +163,27 @@ class RadialBasis:
         widths = np.maximum(width_scale * local, floor)
         return cls(c, widths, r_max)
 
+    @classmethod
+    def bins(cls, r_max: float = 90.0, n: int = 24) -> BinBasis:
+        """``n`` equal indicator bins on ``[0, r_max]`` (a `BinBasis`).
+
+        Parameters
+        ----------
+        r_max : float
+            Interaction range in µm.
+        n : int
+            Number of bins, >= 1.
+
+        Returns
+        -------
+        BinBasis
+        """
+        if int(n) != n or n < 1:
+            raise ValueError(f"n must be an integer >= 1, got {n!r}")
+        h = float(r_max) / int(n)
+        centres = (np.arange(int(n)) + 0.5) * h
+        return BinBasis(centres, np.full(int(n), h / 2), float(r_max))
+
     # ------------------------------------------------------------------
     # Evaluation
 
@@ -197,6 +218,79 @@ class RadialBasis:
             f"RadialBasis({self.n_basis} bumps, r_max={self.r_max:g} µm, "
             f"centres={fmt(self.centres)}, widths={fmt(self.widths)})"
         )
+
+
+@dataclass(frozen=True, eq=False)
+class BinBasis(RadialBasis):
+    """Disjoint indicator bins on ``[0, r_max]``: ``B_k(r) = 1`` for ``r`` in bin ``k``.
+
+    Bin ``k`` is ``[c_k - w_k, c_k + w_k)`` with ``centres`` ``c_k`` and
+    ``widths`` ``w_k`` the half-widths; the last bin also contains ``r_max``.
+    The bins must tile ``[0, r_max]`` without gaps or overlaps. With this basis
+    `neighbour_sums` gives, for every location, bin and type, the exact
+    **count** of neighbours in the bin, and ``phi`` is the step function
+    ``phi(r) = theta[k(r)]`` (or, with `FreeFormInteraction`, a function
+    evaluated at the bin centres). The rest of the model (likelihood, hard
+    core, saturation, split offset) is unchanged.
+
+    No smoothness penalty is defined for bins, and `birth_death` does not
+    support them.
+
+    Parameters
+    ----------
+    centres : np.ndarray
+        (K,) bin midpoints in µm.
+    widths : np.ndarray
+        (K,) half-widths in µm.
+    r_max : float
+        Interaction range in µm, the upper edge of the last bin.
+
+    See Also
+    --------
+    RadialBasis.bins : equal bins.
+    """
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        lo, hi = self.lower, self.upper
+        tol = 1e-9 * self.r_max
+        if abs(lo[0]) > tol or abs(hi[-1] - self.r_max) > tol or (np.abs(lo[1:] - hi[:-1]) > tol).any():
+            raise ValueError("bins must tile [0, r_max] without gaps or overlaps")
+
+    @property
+    def lower(self) -> np.ndarray:
+        """(K,) lower bin edges in µm."""
+        return self.centres - self.widths
+
+    @property
+    def upper(self) -> np.ndarray:
+        """(K,) upper bin edges in µm."""
+        return self.centres + self.widths
+
+    def __call__(self, r: ArrayLike | float) -> np.ndarray:
+        """Indicator of the bin of each distance.
+
+        Parameters
+        ----------
+        r : float or array of float
+            Distances in µm; flattened to (n,).
+
+        Returns
+        -------
+        np.ndarray
+            (n, K) float64 with one 1 per row for ``0 <= r <= r_max`` (``r_max``
+            itself in the last bin), rows of zeros otherwise.
+        """
+        r = np.asarray(r, dtype=np.float64).reshape(-1)
+        k = np.searchsorted(self.upper, r, side="right")
+        k = np.where(r == self.r_max, self.n_basis - 1, k)
+        out = np.zeros((r.size, self.n_basis), dtype=np.float64)
+        ok = (r >= 0) & (r <= self.r_max) & (k < self.n_basis)
+        out[np.flatnonzero(ok), k[ok]] = 1.0
+        return out
+
+    def __repr__(self) -> str:
+        return f"BinBasis({self.n_basis} bins, r_max={self.r_max:g} µm, width {2 * self.widths[0]:.3g} µm)"
 
 
 @dataclass(frozen=True, eq=False)

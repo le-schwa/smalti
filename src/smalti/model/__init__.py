@@ -1,7 +1,8 @@
 """Model building blocks: radial basis, neighbour sums, quadrature, intensity,
 interaction, saturation, hard core, pseudolikelihood, fitting and simulation.
 
-The torch-based names (`LinearInteraction`, `EmbeddingInteraction`, `BasisInteraction`,
+The torch-based names (`LinearInteraction`, `EmbeddingInteraction`, `FreeFormInteraction`,
+`BasisInteraction`,
 `PinnedInteraction`, `Saturation`, `saturate`,
 `GibbsDesign`, `gibbs_design`, `pseudo_nll`, `saturation_report`, `fit`,
 `birth_death`, `GroundMarkIntensity`, `GibbsModel`, `Term`, `Const`,
@@ -14,7 +15,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
-from smalti.model.basis import NeighbourSums, RadialBasis, neighbour_sums
+from smalti.model.basis import BinBasis, NeighbourSums, RadialBasis, neighbour_sums
 from smalti.model.hardcore import HardCore, hard_core_mask
 from smalti.model.intensity import HomogeneousIntensity, Intensity
 from smalti.model.quadrature import Quadrature, quadrature
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from smalti.model.interaction import (
         BasisInteraction,
         EmbeddingInteraction,
+        FreeFormInteraction,
         LinearInteraction,
         PinnedInteraction,
     )
@@ -49,6 +51,7 @@ _LAZY = {
     "EmbeddingInteraction": "smalti.model.interaction",
     "BasisInteraction": "smalti.model.interaction",
     "PinnedInteraction": "smalti.model.interaction",
+    "FreeFormInteraction": "smalti.model.interaction",
     "Latent": "smalti.model.latent",
     "loss_terms": "smalti.model.likelihood",
     "Ramp": "smalti.model.training",
@@ -64,8 +67,10 @@ _LAZY = {
 
 __all__ = [
     "BasisInteraction",
+    "BinBasis",
     "Const",
     "EmbeddingInteraction",
+    "FreeFormInteraction",
     "GibbsDesign",
     "GibbsModel",
     "GroundMarkIntensity",
