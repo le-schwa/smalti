@@ -1,15 +1,15 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
-<!-- TODO: add a tests badge once a GitHub Actions workflow exists in .github/workflows/ -->
+[![Tests](https://github.com/le-schwa/smalti/actions/workflows/tests.yml/badge.svg)](https://github.com/le-schwa/smalti/actions/workflows/tests.yml)
 [![Docs](https://readthedocs.org/projects/smalti/badge/?version=latest)](https://smalti.readthedocs.io)
 <!-- TODO: enable when smalti is on PyPI:
 [![PyPI](https://img.shields.io/pypi/v/smalti.svg)](https://pypi.org/project/smalti/)
 -->
 
-# smalti – Spatial Marked point processes with Associations, Latent Trends and Interactions
+# smalti – Spatial Marked point processes with Analysis, Latent Trends and Interactions
 
 smalti is a Python package for fitting generative marked spatial point process
-models, with a latent trend and pairwise interaction functions $\phi_{ij}(r)$, to
+models, with a latent trend and pairwise interaction functions $\varphi_{ij}(r)$, to
 spatial omics data. It works with pandas DataFrames at its core, with optional
 AnnData adapters, and handles one or several modalities in one model, e.g. host
 cells and microbial reads.
@@ -21,8 +21,10 @@ cells and microbial reads.
 
 ## Documentation
 
-Installation, tutorials and the API reference will be on
-[Read the Docs](https://smalti.readthedocs.io). <!-- TODO: the docs are not live yet -->
+Installation, the model, tutorials and the API reference are on
+[Read the Docs](https://smalti.readthedocs.io). Start with the
+[host–microbe tutorial](https://smalti.readthedocs.io/en/latest/tutorials/host_microbe.html)
+and the page on [interpreting results](https://smalti.readthedocs.io/en/latest/interpreting.html).
 The example data (Ntekas et al.) and how to download them: [data/README.md](data/README.md).
 
 ## Installation
@@ -70,34 +72,49 @@ uv run ruff check .
 
 ## Quick start
 
+Host cells and microbial reads of one section, with host gene expression per cell. The
+defaults of `Smalti` are the model of the ml4spatialbio workshop poster: a latent trend
+on the gene input, interaction range 90 µm, a hard core for the cells, and private latent
+dimensions for the microbes. Only the mark net differs: tanh instead of the poster's SIREN.
+
 ```python
-import numpy as np
-import pandas as pd
 import smalti
-from smalti import Domain, PointPattern, Smalti
+from smalti import Smalti
+from smalti.model import quadrature
+from smalti.pp import expression_field
 
-rng = np.random.default_rng(0)  # toy data: 2,000 cells of 3 types in 500 x 500 µm
-df = pd.DataFrame({"x": rng.uniform(0, 500, 2000), "y": rng.uniform(0, 500, 2000),
-                   "cell_type": rng.choice(["T cell", "B cell", "Macrophage"], 2000)})
+# pattern: PointPattern of blocks "cell" and "microbe"; domain: Domain with "tissue" and
+# "lumen"; split: Split into fit / val / test; adata: host counts per cell (AnnData)
+support = {"cell": "tissue", "microbe": ["tissue", "lumen"]}
+quad = quadrature(domain, split.fit, support)
+cov = expression_field(adata, quad, domain, split.fit,
+                       region_sd={"tissue": 150.0, "lumen": 800.0})
 
-pattern = PointPattern.from_dataframe(df, x="x", y="y", mark="cell_type", default_block="cell")
-domain = Domain.rectangle(500, 500, px_um=5)  # one compartment, "window"
-split = smalti.pp.thin(pattern, {"fit": 0.5, "val": 0.2, "test": 0.3}, seed=0)
+fits = [Smalti(pattern, domain, support, covariates=cov, split=split, seed=s)
+        for s in range(5)]
+for sm in fits:
+    sm.fit()
 
-sm = Smalti(pattern, domain, support={"cell": "window"}, split=split)
-sm.fit()
-sm.pnll()  # PNLL per point on the fit, val and test parts
-sm.pl.interaction([("T cell", "B cell"), ("Macrophage", "Macrophage")])  # needs [plot]
+# size-relative strength over 1-2 contact diameters, over the refits; radii: radius in µm
+# per type, e.g. {("cell", "B cells"): 4.1, ..., "microbe": 2.0}
+table = smalti.compare.interaction_strength(fits, window=(1, 2), sizes=radii)
+smalti.pl.interaction_heatmap(table)  # needs the [plot] extra
+sim, _ = fits[0].simulate()           # the model is generative
 ```
+
+The [host–microbe tutorial](https://smalti.readthedocs.io/en/latest/tutorials/host_microbe.html)
+runs this workflow end to end on example data; a first fit on toy data is in the
+[basics tutorial](https://smalti.readthedocs.io/en/latest/tutorials/basics.html).
 
 ## Contributing
 
 Issues and pull requests are welcome on
-[GitHub](https://github.com/le-schwa/smalti).
+[GitHub](https://github.com/le-schwa/smalti); see the
+[contributing guide](https://smalti.readthedocs.io/en/latest/contributing.html).
 
 ## Citation
 
-If you use smalti, please cite:
+If you use smalti, please cite (also in [CITATION.cff](CITATION.cff)):
 
 ```bibtex
 @inproceedings{schwarzmeier2026smalti,

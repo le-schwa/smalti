@@ -51,6 +51,7 @@ exclude_patterns = [
     "**.ipynb_checkpoints",
     "**/* [0-9].*",  # conflict copies such as "api 2.md" made by iCloud sync
     "* [0-9].*",
+    "dev/**",  # internal working documents (docs/dev/), not part of the site
 ]
 source_suffix = {".rst": "restructuredtext", ".md": "myst-nb", ".ipynb": "myst-nb"}
 master_doc = "index"

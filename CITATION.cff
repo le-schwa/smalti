@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use smalti, please cite the workshop paper below."
+title: "smalti: Spatial Marked point processes with Analysis, Latent Trends and Interactions"
+type: software
+version: 0.2.0
+license: MIT
+repository-code: "https://github.com/le-schwa/smalti"
+url: "https://smalti.readthedocs.io"
+authors:
+  - family-names: Schwarzmeier
+    given-names: Leander
+    affiliation: Helmholtz Munich
+    email: leander.schwarzmeier@helmholtz-munich.de
+keywords:
+  - spatial point processes
+  - Gibbs process
+  - spatial transcriptomics
+  - host-microbe interactions
+preferred-citation:
+  type: conference-paper
+  title: "A Generative Latent Neural Spatial Point Process Model for Host--Microbe Spatial Transcriptomics Data"
+  authors:
+    - family-names: Schwarzmeier
+      given-names: Leander
+    - family-names: Müller
+      given-names: Christian L.
+  collection-title: "NeurIPS 2026 Workshop on Machine Learning for Spatially Resolved High-dimensional Biology (ml4spatialbio)"
+  year: 2026

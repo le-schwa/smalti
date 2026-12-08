@@ -2,10 +2,10 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/le-schwa/smalti/blob/main/pyproject.toml)
 [![Docs](https://readthedocs.org/projects/smalti/badge/?version=latest)](https://smalti.readthedocs.io)
 
-# smalti – Spatial Marked point processes with Associations, Latent Trends and Interactions
+# smalti – Spatial Marked point processes with Analysis, Latent Trends and Interactions
 
 **smalti** is a Python package for fitting generative marked spatial point process
-models, with a latent trend and pairwise interaction functions $\phi_{ij}(r)$, to
+models, with a latent trend and pairwise interaction functions $\varphi_{ij}(r)$, to
 spatial omics data. It works with pandas DataFrames at its core, with optional
 AnnData adapters, and handles one or several modalities in one model, e.g. host
 cells and microbial reads.
@@ -92,6 +92,16 @@ data
 changelog
 references
 contributing
+```
+
+```{toctree}
+:caption: User guide
+:hidden:
+:maxdepth: 2
+
+model
+interpreting
+migration
 ```
 
 ```{toctree}

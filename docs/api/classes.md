@@ -21,6 +21,7 @@
 
    set_threads
    threads_per_process
+   available_cores
    LATENT_DEFAULTS
    LATENT_NB68
 ```

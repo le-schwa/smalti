@@ -9,6 +9,7 @@ top of its page to run it yourself.
 
 basics
 recovery
+host_microbe
 ```
 
 ## Quick start
@@ -29,7 +30,8 @@ pattern = PointPattern.from_dataframe(df, x="x", y="y", mark="cell_type", defaul
 domain = Domain.rectangle(500, 500, px_um=5)  # one compartment, "window"
 split = smalti.pp.thin(pattern, {"fit": 0.5, "val": 0.2, "test": 0.3}, seed=0)
 
-sm = Smalti(pattern, domain, support={"cell": "window"}, split=split)
+# toy points are not segmented cells: no hard core
+sm = Smalti(pattern, domain, support={"cell": "window"}, split=split, hard_core=None)
 sm.fit()
 sm.pnll()  # PNLL per point on the fit, val and test parts
 sm.pl.interaction([("T cell", "B cell"), ("Macrophage", "Macrophage")])  # needs [plot]

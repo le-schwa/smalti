@@ -17,6 +17,9 @@
 
 ## Covariates
 
+The encoder input of the latent field. {func}`~smalti.pp.expression_field` builds the
+gene input of the default model; `expression_pcs` is deprecated since 0.2.0.
+
 ```{eval-rst}
 .. currentmodule:: smalti
 
@@ -24,7 +27,9 @@
    :toctree: generated
 
    pp.Covariates
-   pp.log_density
+   pp.expression_field
+   pp.ARTEFACT_PATTERNS
    pp.signed_distance
+   pp.log_density
    pp.expression_pcs
 ```
