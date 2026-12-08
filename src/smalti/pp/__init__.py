@@ -1,8 +1,9 @@
 """Pre-processing of point patterns.
 
-The covariate channels (`Covariates`, `expression_pcs`, `signed_distance`
-and, for diagnostics only, `log_density` from `smalti.pp.covariates`) are
-imported on first access (PEP 562), so ``import smalti`` does not load them.
+The covariate channels (`Covariates`, `expression_field`, `expression_pcs`,
+`signed_distance` and, for diagnostics only, `log_density`) are imported on
+first access (PEP 562), so ``import smalti`` does not load them.
+`expression_field` builds the gene input of the final latent field.
 """
 
 from __future__ import annotations
@@ -16,18 +17,23 @@ from smalti.pp.subsample import subsample
 
 if TYPE_CHECKING:
     from smalti.pp.covariates import Covariates, expression_pcs, log_density, signed_distance
+    from smalti.pp.expression import ARTEFACT_PATTERNS, expression_field
 
 _LAZY = {
+    "ARTEFACT_PATTERNS": "smalti.pp.expression",
     "Covariates": "smalti.pp.covariates",
+    "expression_field": "smalti.pp.expression",
     "expression_pcs": "smalti.pp.covariates",
     "log_density": "smalti.pp.covariates",
     "signed_distance": "smalti.pp.covariates",
 }
 
 __all__ = [
+    "ARTEFACT_PATTERNS",
     "Covariates",
     "Split",
     "check_alignment",
+    "expression_field",
     "expression_pcs",
     "log_density",
     "signed_distance",

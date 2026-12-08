@@ -1,10 +1,10 @@
 """Covariate channels tabulated on the quadrature nodes.
 
-A `Covariates` holds per-node channels such as smoothed expression principal
-components or a signed distance to a compartment boundary: `expression_pcs`
-smooths principal components of host expression onto the nodes and
-`signed_distance` gives the signed depth relative to a compartment boundary.
-These are the encoder input of the latent field.
+A `Covariates` holds per-node channels, the encoder input of the latent field.
+The default model reads `smalti.pp.expression_field` (type-corrected gene
+expression, kernel means per region); `signed_distance` gives the signed depth
+relative to a compartment boundary, and `expression_pcs` (deprecated since
+0.2.0) smoothed principal components of host expression.
 
 `log_density`, the log of a smoothed point count of one block, is kept for
 diagnostics and studies only. Built from the points the model is fitted on,
@@ -28,7 +28,9 @@ channels of different units enter the encoder on one scale.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy import ndimage
@@ -37,6 +39,9 @@ from scipy.spatial import cKDTree
 from smalti.data.domain import Domain
 from smalti.data.pattern import PointPattern
 from smalti.model.quadrature import Quadrature
+
+if TYPE_CHECKING:
+    import anndata
 
 _SD_FLOOR = 1e-8
 
@@ -342,7 +347,7 @@ def _import_scanpy():
 
 
 def expression_pcs(
-    adata,
+    adata: anndata.AnnData,
     cells: PointPattern,
     quad: Quadrature,
     *,
@@ -352,6 +357,11 @@ def expression_pcs(
     seed: int = 0,
 ) -> Covariates:
     """Principal components of host gene expression, smoothed onto the nodes.
+
+    .. deprecated:: 0.2.0
+        Superseded by `smalti.pp.expression_field`, the encoder input of the
+        default model (type-corrected genes, kernel means per region); to be
+        removed in 0.3.
 
     The standard scanpy preprocessing, on the rows of ``adata`` that are the
     points of ``cells``
@@ -397,6 +407,12 @@ def expression_pcs(
     ValueError
         If ``cells`` has no ``point_id`` or an id is not in ``adata``.
     """
+    warnings.warn(
+        "expression_pcs is deprecated since smalti 0.2.0 and will be removed in 0.3; "
+        "use smalti.pp.expression_field",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     sc = _import_scanpy()
     if cells.point_id is None:
         raise ValueError("cells must carry point_id, the obs_names of their rows in adata")

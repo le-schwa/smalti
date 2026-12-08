@@ -179,7 +179,8 @@ def test_expression_pcs_runs_and_smooths():
     ad.obs_names = ids[order]
     cells = make(xy, np.zeros(n_cells, int), point_id=ids)
     quad = nodes(rectangle(width=200), cells)
-    cov = expression_pcs(ad, cells, quad, n_components=3, bandwidth_um=10.0, n_top_genes=20)
+    with pytest.warns(DeprecationWarning, match="expression_field"):
+        cov = expression_pcs(ad, cells, quad, n_components=3, bandwidth_um=10.0, n_top_genes=20)
     assert cov.names == ("expr_pc1", "expr_pc2", "expr_pc3")
     assert np.isfinite(cov.values).all() and cov.values.std(axis=0).min() > 0
     # nodes more than 3 sd from every cell carry the mean score (PCA scores: ~0)
@@ -188,14 +189,14 @@ def test_expression_pcs_runs_and_smooths():
     np.testing.assert_allclose(cov.values[far], cov.values[far][:1].repeat(far.sum(), 0))
     np.testing.assert_allclose(cov.values[far][0], 0.0, atol=1e-5)
 
-    with pytest.raises(ValueError, match="point_id"):
+    with pytest.raises(ValueError, match="point_id"), pytest.warns(DeprecationWarning):
         expression_pcs(ad, make(xy, np.zeros(n_cells, int)), quad)
-    with pytest.raises(ValueError, match="no row in adata"):
+    with pytest.raises(ValueError, match="no row in adata"), pytest.warns(DeprecationWarning):
         expression_pcs(ad, make(xy, np.zeros(n_cells, int), point_id=ids + "x"), quad)
 
 
 def test_missing_scanpy_gives_a_clear_error(monkeypatch, quad):
     monkeypatch.setitem(sys.modules, "scanpy", None)  # import scanpy now raises ImportError
     cells = make([(5.0, 5.0)], [0], point_id=np.array(["c0"]))
-    with pytest.raises(ImportError, match="'expression' extra"):
+    with pytest.raises(ImportError, match="'expression' extra"), pytest.warns(DeprecationWarning):
         expression_pcs(None, cells, quad)
