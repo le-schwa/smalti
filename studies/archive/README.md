@@ -1,0 +1,21 @@
+# Archived studies
+
+These scripts are superseded by the scripts in `studies/genes/` and `studies/tumour/`. They
+are kept for the record and are not expected to run: their paths (`HERE / "out"`) and their
+imports of sibling scripts point into this folder. Their outputs were not moved. They are
+still in `studies/genes/out/` and `studies/tumour/out/`, and `studies/genes/README.md`
+describes each gene version in detail.
+
+All gene versions use the reference section GSM8516368, Latent with R = 90 µm, and seeds
+0-2. In the table, val PNLL is the mean over seeds, and `out/` means `studies/genes/out/`.
+
+| Version (scripts) | What it tried | What it showed | Superseded by |
+|---|---|---|---|
+| genes v1 (`genes_versions/build.py`, `checks.py`; `run.py` and `analyse.py` were later used for v3) | 500 HVG; tissue: type-corrected expression smoothed at 100 or 150 µm; lumen: expression of the lumen bins | The first principal axis of the lumen input follows the microbial reads (Spearman 0.61-0.86 over the distance bands at 100 µm; `out/check_2a_coupling.csv`), so the lumen input encodes the microbes | v2 (cells only, no lumen bins) |
+| genes v2 (`build_v2.py`, `checks_v2.py`) | Host genes of the fit cells only; 100 of 114 genes chosen by Moran's I; lumen: the same channels at 300 µm, plus `tissue_weight` | Decision "no go" (`out/decision_v2.json`): lumen axes exceed \|rho\| 0.3 in two or more distance bands, and `tissue_weight` reaches \|rho\| 0.79 with the reads. Moran's I lies between 0.96 and 1.01 for all genes, so the selection hardly selects. Not fitted | v3, and v2fit for a fit of this input |
+| genes v3 (`build_v3.py`, `checks_v3.py`, `run.py`, `analyse.py`) | All 114 genes; neighbourhood correction (Ridge on the type shares within 30/60/90 µm); soft lumen decay; `tissue_weight`, `is_lumen` | Checks passed (`out/decision_v3.json`). Val PNLL 10.4135 at 100 µm and 10.4060 at 150 µm, against `N_nodepth` 10.4111. Long-window seed Spearman 0.37 and 0.40 (`out/analyse_v3_log.txt`) | v4, final |
+| genes v4 (`build_v4.py`, `checks_v4.py`, `run_v4.py`, `analyse_v4.py`) | As v3 at 150 µm, but the neighbourhood correction uses type shares smoothed at the input's scale | Checks passed (`out/decision_v4.json`). Worst val PNLL of the gene versions, 10.4156; short-window seed Spearman 0.708 (`out/analyse_v4_log.txt`) | final |
+| genes v2fit (`build_v2fit.py`, `run_v2fit.py`, `analyse_v2fit.py`) | The 114 genes at 150 µm without neighbourhood correction, v3 lumen, `tissue_weight`, `is_lumen` | Val PNLL 10.4036 and cell accuracy 0.416, better than v3 and v4. Long-window seed Spearman 0.345 (`out/analyse_v2fit_log.txt`) | final (no correction and no extra channels) |
+| genes final, 300 µm (`build_final.py`, `checks_final.py`, `run_final.py`, `analyse_final.py`, `curves_final.py`, `plots_final.py`, `sim_final.py`) | Only the 114 type-corrected genes, kernel sd 150 µm (tissue) and 300 µm (lumen), standardised per region | Best latent val PNLL, 10.393, with simulated counts within 3 % (`out/summary_final.csv`, `out/sim_counts_final.csv`). Mesothelial x TA envelope p = 0.15 (`out/envelope_final.csv`) | final_l800 (lumen kernel 800 µm) (same PNLL, no lumen sectors in the latent field; `studies/genes/README.md`, "Lumen kernel") |
+| original `build_final_l800.py` (`genes_versions/build_final_l800.py`) | The final input with an 800 µm lumen kernel, built by hand-written code; it wrote `studies/genes/out/covariates_genes_final_l800.npz`, the input of the poster fits | The reference input for the package function | `smalti.pp.expression_field`, through `examples/ntekas/genes.py` and the wrapper `studies/genes/build_final_l800.py` (same values bit for bit; `tests/test_release_equivalence.py`) |
+| tumour_reference (`tumour_reference/run.py`, `difference.py`) | Tumour E514 against the reference section, each with its own export vocabulary (12 genera plus `andere`) | Only 351 pairs could be compared, 15 of them microbe x microbe, because genera dominant in one section were missing in the other. 10 pairs had q < 0.05 (`studies/tumour/out/difference_summary.csv`) | `studies/tumour/microbes.py`, `run_common.py`, `difference_common.py` (one vocabulary: 595 pairs, 120 microbe x microbe) |
